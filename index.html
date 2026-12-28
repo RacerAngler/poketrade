@@ -44,11 +44,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="./css/design.css?v=1.8.11">
+  <link rel="stylesheet" href="./css/design.css?v=1.8.12">
   <script>
     (function () {
       window.__ptBootOk = false;
-      var RECOVER_KEY = 'poketrade_boot_recover_v1811';
+      var RECOVER_KEY = 'poketrade_boot_recover_v1812';
       function tryAutoRecover() {
         if (window.__ptBootOk) return;
         try {
@@ -271,14 +271,22 @@
                 <span class="field-label" data-i18n="fieldNickname"></span>
                 <input id="input-nickname" class="text-input" type="text" maxlength="24" autocomplete="off">
               </label>
-              <label class="field-group">
-                <span class="field-label" data-i18n="fieldTrainerName"></span>
-                <input id="input-trainer-name" class="text-input" type="text" maxlength="32" autocomplete="off">
-              </label>
-              <label class="field-group">
-                <span class="field-label" data-i18n="fieldFriendCode"></span>
-                <input id="input-friend-code" class="text-input mono" type="text" inputmode="numeric" maxlength="14" placeholder="0000 0000 0000" autocomplete="off">
-              </label>
+              <details id="details-friend-exchange" class="friend-exchange-details">
+                <summary class="friend-exchange-summary">
+                  <span data-i18n="friendExchangeSummary"></span>
+                  <span id="friend-exchange-set-badge" class="friend-exchange-set-badge" data-i18n="friendExchangeSetBadge" hidden></span>
+                </summary>
+                <div class="friend-exchange-body">
+                  <label class="field-group">
+                    <span class="field-label" data-i18n="fieldTrainerName"></span>
+                    <input id="input-trainer-name" class="text-input" type="text" maxlength="32" autocomplete="off">
+                  </label>
+                  <label class="field-group">
+                    <span class="field-label" data-i18n="fieldFriendCode"></span>
+                    <input id="input-friend-code" class="text-input mono" type="text" inputmode="numeric" maxlength="14" placeholder="0000 0000 0000" autocomplete="off">
+                  </label>
+                </div>
+              </details>
               <div class="btn-row" style="margin-bottom:0;">
                 <button id="btn-save-profile" class="btn btn-primary" type="button" data-i18n="btnSaveProfile"></button>
                 <button id="btn-open-friend-from-settings" class="btn btn-secondary" type="button" data-i18n="boardBtnFriendScreen"></button>
@@ -350,6 +358,18 @@
                     <span data-i18n="toggleWebPushLabel"></span>
                   </label>
                   <p id="web-push-status" class="field-help web-push-status" role="status" hidden></p>
+                  <label class="cloud-sync-toggle-row" id="shared-kv-toggle-row">
+                    <input id="toggle-shared-kv" type="checkbox">
+                    <span data-i18n="toggleSharedKvLabel"></span>
+                  </label>
+                  <p id="shared-kv-need-sync" class="field-help" data-i18n="webPushStatusNeedCloudSync" hidden></p>
+                  <div id="shared-kv-name-wrap" hidden>
+                    <label class="field-group">
+                      <span class="field-label" data-i18n="sharedKvNameLabel"></span>
+                      <input id="input-shared-kv-name" class="text-input" type="text" maxlength="24" autocomplete="off">
+                    </label>
+                    <p class="field-help" data-i18n="sharedKvNameHint" style="margin:4px 0 8px;"></p>
+                  </div>
                   <div id="settings-approach-ttl-wrap" class="settings-approach-ttl-wrap">
                     <span class="field-label" data-i18n="settingsApproachTtlLabel"></span>
                     <div id="settings-approach-ttl-group" class="segmented-tabs export-seg-4" role="group" aria-label="Screen QR Expiry">
@@ -359,6 +379,7 @@
                       <button class="seg-tab" data-settings-approach-ttl="604800" type="button" data-i18n="qrTtl7d" aria-pressed="false"></button>
                     </div>
                     <p class="field-help" data-i18n="settingsApproachTtlHint" style="margin:4px 0 0;"></p>
+                    <p id="approach-ttl-need-sync" class="field-help" data-i18n="webPushStatusNeedCloudSync" hidden></p>
                   </div>
                   <div class="btn-row" style="margin-bottom:0;">
                     <button id="btn-test-cloud-sync" class="btn btn-accent btn-sm" type="button" data-i18n="btnTestCloudSync"></button>
@@ -1792,7 +1813,7 @@
     import { RequestsUI } from './js/ui-requests.js';
     import { BoardAndToolsUI, renderGroupedPhrasesHtml } from './js/ui-board.js';
     import { HelpUI } from './js/ui-help.js';
-    import { normalizeWorkerBaseUrl, testWorkerConnection, fetchCloudBackupSlots, uploadCloudBackupSlot, downloadCloudBackupSlot, deleteCloudBackupSlot, urlBase64ToUint8Array, fetchPushPublicKey, checkPushSubscriptionStatus, registerPushSubscription, unregisterPushSubscription, sendTestPushNotification } from './js/media-sync.js';
+    import { normalizeWorkerBaseUrl, testWorkerConnection, fetchCloudBackupSlots, uploadCloudBackupSlot, downloadCloudBackupSlot, deleteCloudBackupSlot, urlBase64ToUint8Array, fetchPushPublicKey, checkPushSubscriptionStatus, registerPushSubscription, unregisterPushSubscription, sendTestPushNotification, deriveSharedKvId, registerSharedMember, checkSharedModeStarted, setSharedKvOwnerId, getSharedKvOwnerId } from './js/media-sync.js';
     import {
       resolveCatalogBaseUrl,
       resolveCatalogManifestBaseUrl,
@@ -2385,6 +2406,20 @@
       );
     }
 
+    function syncFriendExchangeBadge() {
+      const badge = $('#friend-exchange-set-badge');
+      if (!badge) return;
+      const hasValue = Boolean(($('#input-trainer-name')?.value || '').trim() || ($('#input-friend-code')?.value || '').trim());
+      badge.hidden = !hasValue;
+    }
+
+    // Sharing mode owner header is sent only while sharing is enabled.
+    function syncSharedKvOwnerFromPrefs() {
+      const prefs = store.getState().prefs || {};
+      setSharedKvOwnerId(prefs.sharedKvEnabled ? (prefs.sharedKvId || '') : '');
+      return getSharedKvOwnerId();
+    }
+
     function renderHostUI() {
       const state = store.getState();
       const lang = state.prefs.hostLang;
@@ -2414,10 +2449,15 @@
       $('#input-nickname').placeholder = t('placeholderNickname', lang);
       $('#input-trainer-name').value = state.profile.trainerName;
       $('#input-friend-code').value = state.profile.friendCode;
+      syncFriendExchangeBadge();
       if ($('#input-media-worker-url')) $('#input-media-worker-url').value = state.prefs.mediaWorkerUrl || '';
       if ($('#input-media-api-key')) $('#input-media-api-key').value = state.prefs.mediaApiKey || '';
       if ($('#input-catalog-worker-url')) $('#input-catalog-worker-url').value = state.prefs.catalogWorkerUrl || '';
       if ($('#toggle-cloud-sync')) $('#toggle-cloud-sync').checked = Boolean(state.prefs.cloudSyncEnabled);
+      if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = Boolean(state.prefs.sharedKvEnabled);
+      if ($('#input-shared-kv-name')) $('#input-shared-kv-name').value = state.prefs.sharedKvName || state.profile?.nickname || '';
+      if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = !state.prefs.sharedKvEnabled;
+      syncSharedKvOwnerFromPrefs();
       if ($('#toggle-cloud-board-qr')) $('#toggle-cloud-board-qr').checked = Boolean(state.prefs.useCloudBoardQr);
       const syncSettingsApproachTtlUi = () => {
         const curPrefs = store.getState().prefs || {};
@@ -2425,13 +2465,16 @@
         const cloudOn = Boolean(curPrefs.cloudSyncEnabled);
         const wrap = $('#settings-approach-ttl-wrap');
         if (wrap) wrap.classList.toggle('is-muted', !cloudOn);
+        if ($('#approach-ttl-need-sync')) $('#approach-ttl-need-sync').hidden = cloudOn;
         $$('#settings-approach-ttl-group [data-settings-approach-ttl]').forEach((btn) => {
+          btn.disabled = !cloudOn;
           const active = btn.dataset.settingsApproachTtl === curTtl;
           btn.classList.toggle('is-active', active);
           btn.setAttribute('aria-pressed', String(active));
         });
       };
       syncSettingsApproachTtlUi();
+      syncCloudFeatureGates();
       const roOn = Boolean(state.prefs.roCatalogEnabled);
       if ($('#toggle-ro-catalog')) $('#toggle-ro-catalog').checked = roOn;
       if ($('#ro-catalog-settings-box')) $('#ro-catalog-settings-box').hidden = !roOn;
@@ -2611,6 +2654,9 @@
       syncModalLock();
     });
 
+    $('#input-trainer-name')?.addEventListener('input', syncFriendExchangeBadge);
+    $('#input-friend-code')?.addEventListener('input', syncFriendExchangeBadge);
+
     $('#btn-save-profile').addEventListener('click', () => {
       const savedCode = $('#input-friend-code').value.trim();
       store.updateProfile({
@@ -2649,6 +2695,7 @@
       if ($('#settings-approach-ttl-wrap')) {
         $('#settings-approach-ttl-wrap').classList.toggle('is-muted', !checked);
       }
+      syncCloudFeatureGates();
       hostUI.renderLists();
       requestsUI.render();
     });
@@ -2668,7 +2715,7 @@
 
     $('#settings-approach-ttl-group')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-settings-approach-ttl]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const nextTtl = Number(btn.dataset.settingsApproachTtl);
       if (!Number.isFinite(nextTtl)) return;
       store.setApproachQrTtlSeconds(nextTtl);
@@ -2690,8 +2737,10 @@
       statusKey: '',
       statusTone: '',
       pendingInboxCheck: false,
+      pendingForceSync: false,
       lastServerSyncAt: 0,
-      cleanupInFlight: null
+      cleanupInFlight: null,
+      subscriptionExpired: false
     };
 
     function loadWebPushPref() {
@@ -2817,7 +2866,7 @@
     }
 
     // Internal helper: subscribe browser (if needed) with server VAPID key and register on Worker
-    async function ensurePushRegisteredWithServer({ base, key, reg, existingSub = null, knownPublicKey = '' }) {
+    async function ensurePushRegisteredWithServer({ base, key, reg, existingSub = null, knownPublicKey = '', forceFreshSubscription = false }) {
       let publicKey = knownPublicKey;
       if (!publicKey) {
         const pkRes = await fetchPushPublicKey({ workerUrl: base, apiKey: key });
@@ -2829,6 +2878,12 @@
       const appServerKey = urlBase64ToUint8Array(publicKey);
       let sub = existingSub || (await reg.pushManager.getSubscription().catch(() => null));
       let createdFreshSub = false;
+      if (forceFreshSubscription && sub) {
+        // The existing endpoint is known dead (410/pruned): reusing it
+        // would re-register the same expired endpoint forever.
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
       if (sub) {
         try {
           const curKeyBuf = sub.options?.applicationServerKey;
@@ -2861,8 +2916,63 @@
       return { ok: true, sub };
     }
 
+
+    // Recreate a dead (410/pruned) subscription from scratch and
+    // re-register it under the current owner. Returns true on success.
+    async function recreateExpiredPushSubscription({ base, key }) {
+      if (Notification.permission !== 'granted') return false;
+      const reg = await waitForSwRegistrationReady(6000).catch(() => null);
+      if (!reg?.pushManager) return false;
+      webPushState.busy = true;
+      renderWebPushStatus();
+      try {
+        const healed = await ensurePushRegisteredWithServer({
+          base, key, reg, forceFreshSubscription: true
+        });
+        if (healed.ok && healed.sub) {
+          webPushState.subscribed = true;
+          webPushState.subscriptionExpired = false;
+          webPushState.endpoint = healed.sub.endpoint || '';
+          webPushState.lastServerSyncAt = Date.now();
+          webPushState.statusKey = 'webPushStatusOn';
+          webPushState.statusTone = 'ok';
+          saveWebPushPref({ desired: true, baseUrl: base, endpoint: webPushState.endpoint });
+          return true;
+        }
+        webPushState.subscribed = false;
+        webPushState.subscriptionExpired = true;
+        webPushState.endpoint = '';
+        webPushState.statusKey = healed.reason === 'shared_owner_required'
+          ? 'webPushStatusSharedOff' : 'webPushStatusExpired';
+        webPushState.statusTone = 'warn';
+        saveWebPushPref({ desired: true, baseUrl: base, endpoint: '' });
+        return false;
+      } catch {
+        webPushState.subscribed = false;
+        webPushState.subscriptionExpired = true;
+        webPushState.endpoint = '';
+        webPushState.statusKey = 'webPushStatusExpired';
+        webPushState.statusTone = 'warn';
+        return false;
+      } finally {
+        webPushState.busy = false;
+        renderWebPushStatus();
+      }
+    }
+
     async function refreshWebPushSubscriptionState({ syncWithServer = true, forceServerSync = false } = {}) {
-      if (webPushState.busy || webPushState.cleanupInFlight) return;
+      if (webPushState.busy || webPushState.cleanupInFlight) {
+        // Do not silently drop a forced re-attach (e.g. owner change
+        // while a sync is running): retry shortly after it finishes.
+        if (forceServerSync && !webPushState.pendingForceSync) {
+          webPushState.pendingForceSync = true;
+          setTimeout(() => {
+            webPushState.pendingForceSync = false;
+            refreshWebPushSubscriptionState({ syncWithServer: true, forceServerSync: true }).catch(() => {});
+          }, 1600);
+        }
+        return;
+      }
       const prefs = store.getState().prefs || {};
       const lang = prefs.hostLang || 'ja';
       syncPushLangToSw(lang);
@@ -2930,8 +3040,8 @@
             } else {
               webPushState.subscribed = false;
               webPushState.endpoint = '';
-              webPushState.statusKey = healed.reason === 'unsupported' ? 'webPushStatusWorkerOld' : 'webPushStatusOff';
-              webPushState.statusTone = healed.reason === 'unsupported' ? 'warn' : '';
+              webPushState.statusKey = healed.reason === 'unsupported' ? 'webPushStatusWorkerOld' : healed.reason === 'shared_owner_required' ? 'webPushStatusSharedOff' : 'webPushStatusOff';
+              webPushState.statusTone = (healed.reason === 'unsupported' || healed.reason === 'shared_owner_required') ? 'warn' : '';
             }
           } catch {
             webPushState.subscribed = false;
@@ -2960,6 +3070,11 @@
       try {
         const stRes = await checkPushSubscriptionStatus({ workerUrl: base, apiKey: key, endpoint: sub.endpoint });
         if (stRes.ok && stRes.registered) {
+          // Subscription recorded under a different sharing owner (e.g.
+          // owner-less from before sharing was enabled) never receives
+          // this member's notifications: re-register to attach the owner.
+          const expectedOwnerId = prefs.sharedKvEnabled ? String(prefs.sharedKvId || '') : '';
+          const ownerMatches = String(stRes.ownerId || '') === expectedOwnerId;
           let keyMatches = true;
           if (stRes.publicKey && sub.options?.applicationServerKey) {
             try {
@@ -2970,7 +3085,8 @@
                 localKeyBytes.every((b, idx) => b === serverKeyBytes[idx]);
             } catch {}
           }
-          if (keyMatches) {
+          if (keyMatches && ownerMatches) {
+            webPushState.subscriptionExpired = false;
             webPushState.subscribed = true;
             webPushState.statusKey = 'webPushStatusOn';
             webPushState.statusTone = 'ok';
@@ -3016,7 +3132,10 @@
                 key,
                 reg,
                 existingSub: sub,
-                knownPublicKey: stRes.publicKey || ''
+                knownPublicKey: stRes.publicKey || '',
+                // Not registered on the server usually means the endpoint
+                // was pruned as expired: never re-register the same one.
+                forceFreshSubscription: true
               });
               if (healed.ok && healed.sub) {
                 webPushState.subscribed = true;
@@ -3026,8 +3145,9 @@
                 saveWebPushPref({ desired: true, baseUrl: base, endpoint: webPushState.endpoint });
               } else {
                 webPushState.subscribed = false;
-                webPushState.statusKey = healed.reason === 'unsupported' ? 'webPushStatusWorkerOld' : 'webPushStatusOff';
-                webPushState.statusTone = healed.reason === 'unsupported' ? 'warn' : '';
+                webPushState.subscriptionExpired = true;
+                webPushState.statusKey = healed.reason === 'unsupported' ? 'webPushStatusWorkerOld' : healed.reason === 'shared_owner_required' ? 'webPushStatusSharedOff' : 'webPushStatusExpired';
+                webPushState.statusTone = 'warn';
               }
             } finally {
               webPushState.busy = false;
@@ -3037,6 +3157,13 @@
             webPushState.statusKey = 'webPushStatusOff';
             webPushState.statusTone = '';
           }
+        } else if (stRes.reason === 'shared_owner_required') {
+          // Sharing started but this device is OFF/unregistered: the
+          // subscription cannot be verified or re-attached. Show the
+          // real state instead of a stale ON.
+          webPushState.subscribed = false;
+          webPushState.statusKey = 'webPushStatusSharedOff';
+          webPushState.statusTone = 'warn';
         } else if (stRes.reason === 'unsupported') {
           webPushState.subscribed = false;
           webPushState.statusKey = 'webPushStatusWorkerOld';
@@ -3048,6 +3175,33 @@
         webPushState.subscribed = true;
       }
       renderWebPushStatus();
+    }
+
+    // External-communication dependent settings share one gate:
+    // cloud sync OFF (or Worker unsaved) => muted + disabled + reason.
+    // Turning an already-enabled shared mode OFF stays allowed.
+    function syncCloudFeatureGates() {
+      const prefs = store.getState().prefs || {};
+      const kvOn = Boolean(
+        prefs.cloudSyncEnabled &&
+        normalizeWorkerBaseUrl(prefs.mediaWorkerUrl) &&
+        String(prefs.mediaApiKey || '').trim()
+      );
+      const sharedOn = Boolean(prefs.sharedKvEnabled);
+      const sharedToggle = $('#toggle-shared-kv');
+      if (sharedToggle) sharedToggle.disabled = !kvOn && !sharedOn;
+      const sharedRow = $('#shared-kv-toggle-row');
+      if (sharedRow) sharedRow.classList.toggle('is-muted', !kvOn && !sharedOn);
+      if ($('#shared-kv-need-sync')) $('#shared-kv-need-sync').hidden = kvOn || sharedOn;
+      const nameInput = $('#input-shared-kv-name');
+      if (nameInput) nameInput.disabled = !kvOn;
+      const ttlWrap = $('#settings-approach-ttl-wrap');
+      if (ttlWrap) ttlWrap.classList.toggle('is-muted', !kvOn);
+      if ($('#approach-ttl-need-sync')) $('#approach-ttl-need-sync').hidden = kvOn;
+      $$('#settings-approach-ttl-group [data-settings-approach-ttl]').forEach((btn) => {
+        btn.disabled = !kvOn;
+      });
+      return kvOn;
     }
 
     function renderWebPushStatus() {
@@ -3072,8 +3226,9 @@
 
       const testBtn = $('#btn-test-web-push');
       if (testBtn) {
-        // Test Push button appears ONLY when Test Mode is ON (and Cloud Sync is configured)
-        testBtn.hidden = !(showTest && kvOn);
+        // Test Push is the main delivery diagnostic: show whenever
+        // cloud sync is configured, not only in Test Mode.
+        testBtn.hidden = !kvOn;
         testBtn.disabled = webPushState.busy || !webPushState.subscribed;
       }
 
@@ -3206,16 +3361,18 @@
           return;
         }
 
-        const res = await ensurePushRegisteredWithServer({ base, key, reg });
+        const res = await ensurePushRegisteredWithServer({ base, key, reg, forceFreshSubscription: webPushState.subscriptionExpired });
         if (!res.ok || !res.sub) {
           const isOld = res.reason === 'unsupported';
-          webPushState.statusKey = isOld ? 'webPushStatusWorkerOld' : '';
-          webPushState.statusTone = isOld ? 'warn' : 'err';
-          showToast(t(isOld ? 'webPushStatusWorkerOld' : 'toastWebPushError', lang), { duration: 4600 });
+          const isSharedOff = res.reason === 'shared_owner_required';
+          webPushState.statusKey = isOld ? 'webPushStatusWorkerOld' : isSharedOff ? 'webPushStatusSharedOff' : '';
+          webPushState.statusTone = (isOld || isSharedOff) ? 'warn' : 'err';
+          showToast(t(isOld ? 'webPushStatusWorkerOld' : isSharedOff ? 'webPushStatusSharedOff' : 'toastWebPushError', lang), { duration: 4600 });
           return;
         }
 
         syncPushLangToSw(lang);
+        webPushState.subscriptionExpired = false;
         webPushState.subscribed = true;
         webPushState.endpoint = res.sub.endpoint || '';
         webPushState.lastServerSyncAt = Date.now();
@@ -3254,38 +3411,53 @@
       const btn = $('#btn-test-web-push');
       if (btn) btn.disabled = true;
       try {
-        const res = await sendTestPushNotification({ workerUrl: base, apiKey: key });
-        const diagParts = [];
-        if (Array.isArray(res.details) && res.details.length > 0) {
-          for (const d of res.details) {
-            if (!d || (d.status >= 200 && d.status < 300)) continue;
-            diagParts.push(`${d.host || 'push'} ${d.status || 'ERR'}${d.err ? ' ' + String(d.err).slice(0, 100) : ''}`);
+        // Re-attach owner / re-register first so a stale subscription
+        // is healed before measuring delivery.
+        await refreshWebPushSubscriptionState({ syncWithServer: true, forceServerSync: true }).catch(() => {});
+        if (!webPushState.subscribed) {
+          showToast(t('toastWebPushTestZero', lang), { duration: 5200 });
+          return;
+        }
+        let res = await sendTestPushNotification({ workerUrl: base, apiKey: key });
+        const isDeadSubscription = (r) =>
+          (r.pruned > 0 && !(r.sent > 0)) ||
+          (Array.isArray(r.details) && r.details.some((d) => d && (d.status === 404 || d.status === 410)) && !(r.sent > 0)) ||
+          r.total === 0;
+        if (isDeadSubscription(res) && res.reason !== 'shared_owner_required' && res.reason !== 'unsupported') {
+          // Subscription expired (410) and was pruned server-side, or
+          // no recipient is registered: recreate it and retry once.
+          const recreated = await recreateExpiredPushSubscription({ base, key });
+          if (!recreated) {
+            showToast(t('webPushStatusExpired', lang), { duration: 7200 });
+            return;
+          }
+          res = await sendTestPushNotification({ workerUrl: base, apiKey: key });
+          if (res.ok && res.sent > 0) {
+            showToast(t('toastWebPushReRegistered', lang, { sent: res.sent }), { duration: 7200 });
+            return;
+          }
+          if (isDeadSubscription(res)) {
+            webPushState.subscribed = false;
+            webPushState.subscriptionExpired = true;
+            webPushState.statusKey = 'webPushStatusExpired';
+            webPushState.statusTone = 'warn';
+            renderWebPushStatus();
+            showToast(t('webPushStatusExpired', lang), { duration: 7200 });
+            return;
           }
         }
-        if (!diagParts.length && res.error) {
-          diagParts.push(`${res.reason || 'err'}: ${String(res.error).slice(0, 120)}`);
-        } else if (!diagParts.length && res.reason && !res.ok) {
-          diagParts.push(String(res.reason));
-        }
-        const diagStr = diagParts.join(' / ').slice(0, 200);
-
         if (res.ok && res.sent > 0) {
-          const msg = t('toastWebPushTestSent', lang, { sent: res.sent });
-          showToast(diagStr ? `${msg} [${diagStr}]` : msg, { duration: diagStr ? 7000 : 3200 });
+          showToast(t('toastWebPushTestDetail', lang, { sent: res.sent, total: res.total || res.sent, failed: res.failed || 0 }), { duration: 7200 });
+        } else if (res.reason === 'shared_owner_required') {
+          webPushState.subscribed = false;
+          webPushState.statusKey = 'webPushStatusSharedOff';
+          webPushState.statusTone = 'warn';
+          renderWebPushStatus();
+          showToast(t('webPushStatusSharedOff', lang), { duration: 5200 });
         } else if (res.reason === 'unsupported') {
           showToast(t('webPushStatusWorkerOld', lang), { duration: 4800 });
-        } else if (res.pruned > 0 && res.sent === 0 && res.pruned >= res.total) {
-          webPushState.subscribed = false;
-          webPushState.statusKey = 'webPushStatusOff';
-          webPushState.statusTone = '';
-          renderWebPushStatus();
-          showToast(`${t('toastWebPushError', lang)} [pruned:${res.pruned}${diagStr ? ' ' + diagStr : ''}]`, { duration: 9000 });
-        } else if (res.total === 0) {
-          webPushState.subscribed = false;
-          renderWebPushStatus();
-          showToast(t('toastWebPushTestNoSubs', lang), { duration: 3600 });
         } else {
-          showToast(`${t('toastWebPushError', lang)}${diagStr ? ` [${diagStr}]` : ''}`, { duration: 9000 });
+          showToast(t('toastWebPushError', lang), { duration: 6000 });
         }
       } finally {
         if (btn) btn.disabled = !webPushState.subscribed;
@@ -3420,6 +3592,14 @@
       showToast(t('toastSaved', stNow.prefs?.hostLang));
     });
 
+    $('#toggle-shared-kv')?.addEventListener('change', (e) => {
+      const on = Boolean(e.target.checked);
+      if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = !on;
+      if (on && $('#input-shared-kv-name') && !$('#input-shared-kv-name').value.trim()) {
+        $('#input-shared-kv-name').value = store.getState().profile?.nickname || '';
+      }
+    });
+
     $('#btn-save-media-settings')?.addEventListener('click', async () => {
       const prevPrefs = store.getState().prefs || {};
       const oldBase = normalizeWorkerBaseUrl(prevPrefs.mediaWorkerUrl);
@@ -3430,6 +3610,7 @@
       const newBase = normalizeWorkerBaseUrl(urlVal);
       const workerChangedOrOff = !enabledVal || newBase !== oldBase || keyVal !== oldKey;
       const hadPush = webPushState.subscribed || Boolean(webPushState.endpoint) || loadWebPushPref().desired;
+      const hadPushDesired = loadWebPushPref().desired || webPushState.subscribed;
       if (workerChangedOrOff && (hadPush || oldBase)) {
         await cleanupPushOnWorkerChange(oldBase, oldKey);
       }
@@ -3437,6 +3618,105 @@
       if (!enabledVal || !urlVal || !keyVal) {
         store.setUseCloudBoardQr(false);
         if ($('#toggle-cloud-board-qr')) $('#toggle-cloud-board-qr').checked = false;
+      }
+      // Sharing mode registration (v1.8.8). Result toast is shown at the
+      // end instead of the generic "saved" toast so warnings are visible.
+      let sharedToast = null;
+      {
+        const prevShared = {
+          enabled: Boolean(prevPrefs.sharedKvEnabled),
+          name: String(prevPrefs.sharedKvName || ''),
+          id: String(prevPrefs.sharedKvId || ''),
+          legacyOwner: Boolean(prevPrefs.sharedKvLegacyOwner)
+        };
+        const prevOwnerId = prevShared.enabled ? prevShared.id : '';
+        const sharedOn = Boolean($('#toggle-shared-kv')?.checked);
+        const sharedName = String($('#input-shared-kv-name')?.value || '').trim().slice(0, 24);
+        const restorePrevSharedUi = () => {
+          if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = prevShared.enabled;
+          if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = !prevShared.enabled;
+          if ($('#input-shared-kv-name') && prevShared.name) $('#input-shared-kv-name').value = prevShared.name;
+        };
+        if (sharedOn && !sharedName) {
+          sharedToast = { key: 'toastSharedKvNameRequired', duration: 4200 };
+          if (prevShared.enabled) {
+            // Keep the existing valid sharing state untouched.
+            restorePrevSharedUi();
+          } else {
+            if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = false;
+            if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = true;
+            store.setSharedKv({ enabled: false });
+          }
+        } else if (sharedOn) {
+          // Registered devices keep their internal ID across renames;
+          // only first registration derives the ID from the name.
+          const sharedId = prevShared.id || deriveSharedKvId(sharedName);
+          if (!enabledVal || !newBase || !keyVal) {
+            sharedToast = { key: 'toastSharedKvRegisterFailed', duration: 4200 };
+            if (prevShared.enabled) {
+              restorePrevSharedUi();
+            } else {
+              if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = false;
+              if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = true;
+              // Do not persist an unregistered derived ID.
+              store.setSharedKv({ enabled: false, name: sharedName });
+            }
+          } else {
+            const reg = await registerSharedMember({ workerUrl: urlVal, apiKey: keyVal, id: sharedId, name: sharedName });
+            if (reg.ok) {
+              store.setSharedKv({ enabled: true, name: sharedName, id: sharedId, legacyOwner: reg.legacyOwner });
+              sharedToast = { key: 'toastSharedKvRegistered', params: { name: sharedName }, duration: 3600 };
+            } else {
+              const msgKey = reg.reason === 'unsupported' ? 'toastSharedKvWorkerOld'
+                : reg.reason === 'name_taken' ? 'toastSharedKvNameTaken'
+                : reg.reason === 'auth' ? 'toastSharedKvAuthErr'
+                : reg.reason === 'registry_unavailable' ? 'toastSharedKvRegistryUnavailable'
+                : reg.reason === 'timeout' ? 'toastSharedKvTimeout'
+                : reg.reason === 'registration_race' ? 'toastSharedKvRace'
+                : reg.reason === 'network' ? 'toastSharedKvNetworkErr'
+                : 'toastSharedKvRegisterFailed';
+              sharedToast = { key: msgKey, duration: 5200 };
+              if (prevShared.enabled && prevShared.id === sharedId) {
+                // Registration/update failed but the previous valid state
+                // (enabled, name, ID) stays in effect.
+                restorePrevSharedUi();
+              } else {
+                if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = false;
+                if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = true;
+                store.setSharedKv({ enabled: false, name: sharedName, id: prevShared.id || '' });
+              }
+            }
+          }
+        } else {
+          store.setSharedKv({
+            enabled: false,
+            name: sharedName || prevShared.name,
+            id: prevShared.id,
+            legacyOwner: prevShared.legacyOwner
+          });
+          // If sharing already started on this Worker, an OFF/unregistered
+          // device cannot use backup/inbox/push. Warn instead of a plain
+          // "saved" so the family member is not misled.
+          if (enabledVal && newBase && keyVal) {
+            const probe = await checkSharedModeStarted({ workerUrl: urlVal, apiKey: keyVal }).catch(() => null);
+            if (probe?.started) {
+              sharedToast = { key: 'toastSharedKvOwnerRequired', duration: 6000 };
+            }
+          }
+        }
+        const newOwnerId = syncSharedKvOwnerFromPrefs();
+        if (newOwnerId !== prevOwnerId) {
+          // Owner changed (including ON->OFF): force a Push re-sync so the
+          // subscription is re-attached to the new owner, or the real
+          // shared-off state is shown instead of a stale ON.
+          if (newOwnerId && hadPushDesired && workerChangedOrOff && enabledVal && newBase && keyVal) {
+            // Worker change cleanup dropped the subscription/desire:
+            // restore the desire so auto-heal re-registers on the new
+            // Worker under the new owner.
+            saveWebPushPref({ desired: true, baseUrl: newBase, endpoint: '' });
+          }
+          await refreshWebPushSubscriptionState({ forceServerSync: true }).catch(() => {});
+        }
       }
       if ($('#settings-approach-ttl-wrap')) {
         $('#settings-approach-ttl-wrap').classList.toggle('is-muted', !store.getState().prefs.cloudSyncEnabled);
@@ -3446,9 +3726,17 @@
       hostUI.renderLists();
       requestsUI.render();
       renderRoCatalogStatus();
-      webPushState.statusKey = '';
+      if (webPushState.statusKey !== 'webPushStatusSharedOff') webPushState.statusKey = '';
       renderWebPushStatus();
+      if (sharedToast) {
+        showToast(
+          t(sharedToast.key, store.getState().prefs.hostLang, sharedToast.params || {}),
+          { duration: sharedToast.duration || 3600 }
+        );
+      } else {
+        syncCloudFeatureGates();
       showToast(t('toastMediaSettingsSaved', store.getState().prefs.hostLang));
+      }
     });
 
     $('#btn-clear-media-settings')?.addEventListener('click', async () => {
@@ -3457,11 +3745,16 @@
       const oldKey = String(prevPrefs.mediaApiKey || '').trim();
       await cleanupPushOnWorkerChange(oldBase, oldKey);
       store.updateMediaSettings({ workerUrl: '', apiKey: '', enabled: false });
+      store.setSharedKv({ enabled: false });
+      syncSharedKvOwnerFromPrefs();
+      if ($('#toggle-shared-kv')) $('#toggle-shared-kv').checked = false;
+      if ($('#shared-kv-name-wrap')) $('#shared-kv-name-wrap').hidden = true;
       if ($('#input-media-worker-url')) $('#input-media-worker-url').value = '';
       if ($('#input-media-api-key')) $('#input-media-api-key').value = '';
       if ($('#toggle-cloud-sync')) $('#toggle-cloud-sync').checked = false;
       if ($('#toggle-cloud-board-qr')) $('#toggle-cloud-board-qr').checked = false;
       if ($('#settings-approach-ttl-wrap')) $('#settings-approach-ttl-wrap').classList.add('is-muted');
+      syncCloudFeatureGates();
       if ($('#cloud-sync-test-status')) $('#cloud-sync-test-status').hidden = true;
       webPushState.statusKey = '';
       renderWebPushStatus();
@@ -3702,12 +3995,14 @@
 
     function showCloudBackupErrorToast(reason, lang) {
       const key =
+        reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired' :
+        reason === 'registry_unavailable' ? 'toastSharedKvRegistryUnavailable' :
         reason === 'auth' ? 'toastCloudBackupAuthErr' :
         reason === 'too_large' ? 'toastCloudBackupTooLarge' :
         reason === 'unsupported' ? 'toastCloudBackupUnsupported' :
         reason === 'not_found' ? 'toastCloudBackupNotFound' :
         'toastCloudBackupErr';
-      showToast(t(key, lang), { duration: reason === 'too_large' || reason === 'unsupported' ? 4200 : 2600 });
+      showToast(t(key, lang), { duration: reason === 'too_large' || reason === 'unsupported' || reason === 'shared_owner_required' ? 5200 : 2600 });
     }
 
     async function refreshCloudBackupSlots(prefs, lang) {
@@ -4281,7 +4576,6 @@
 
       // Do not delete caches here: the waiting SW has already precached the
       // new shell, and its activate handler removes old-version caches.
-
       const worker = updateState.waitingWorker || swRegistration?.waiting || null;
       if (worker) {
         let reloaded = false;

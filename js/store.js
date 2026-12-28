@@ -11,9 +11,9 @@ const SUPPORTED_LANG_SET = new Set(SUPPORTED_LANGS.map((l) => l.code));
 export const IS_PROTO = window.location.pathname.toLowerCase().includes('-proto');
 
 // Centralized App & Schema Version Metadata
-export const APP_VERSION = '1.8.11';
+export const APP_VERSION = '1.8.12';
 export const APP_PROTO_TAG = '';
-export const APP_BUILD_DATE = '2026-12-27';
+export const APP_BUILD_DATE = '2026-12-29';
 export const STATE_SCHEMA_VERSION = 1;
 export const APP_DISPLAY_VERSION = IS_PROTO
   ? `v${APP_VERSION}${APP_PROTO_TAG ? `-${APP_PROTO_TAG}` : ''}`
@@ -317,6 +317,15 @@ function uid(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function sanitizeSharedKvPrefs(prefs) {
+  prefs.sharedKvName = String(prefs.sharedKvName || '').trim().slice(0, 24);
+  const id = String(prefs.sharedKvId || '').trim().toLowerCase();
+  prefs.sharedKvId = /^[a-z0-9][a-z0-9-]{3,31}$/.test(id) ? id : '';
+  prefs.sharedKvEnabled = Boolean(prefs.sharedKvEnabled && prefs.sharedKvName && prefs.sharedKvId);
+  prefs.sharedKvLegacyOwner = Boolean(prefs.sharedKvLegacyOwner && prefs.sharedKvId);
+  return prefs;
+}
+
 function createEmptyState() {
   const sysLang = detectSystemLang();
   return {
@@ -337,7 +346,11 @@ function createEmptyState() {
       mediaWorkerUrl: '',
       mediaApiKey: '',
       roCatalogEnabled: false,
-      catalogWorkerUrl: ''
+      catalogWorkerUrl: '',
+      sharedKvEnabled: false,
+      sharedKvName: '',
+      sharedKvId: '',
+      sharedKvLegacyOwner: false
     },
     profile: {
       nickname: '',
@@ -551,6 +564,7 @@ export class Store {
           mergedPrefs.cloudSyncEnabled = true;
         }
         mergedPrefs.approachQrTtlSeconds = sanitizeApproachQrTtl(mergedPrefs.approachQrTtlSeconds);
+        sanitizeSharedKvPrefs(mergedPrefs);
         return mergedPrefs;
       })(),
       profile: { ...base.profile, ...(parsed.profile || {}) },
@@ -800,6 +814,15 @@ export class Store {
 
   setUseCloudBoardQr(enabled) {
     this.state.prefs.useCloudBoardQr = Boolean(enabled);
+    this._save();
+  }
+
+  setSharedKv({ enabled, name, id, legacyOwner } = {}) {
+    if (name !== undefined) this.state.prefs.sharedKvName = String(name || '').trim().slice(0, 24);
+    if (id !== undefined) this.state.prefs.sharedKvId = String(id || '').trim().toLowerCase();
+    if (enabled !== undefined) this.state.prefs.sharedKvEnabled = Boolean(enabled);
+    if (legacyOwner !== undefined) this.state.prefs.sharedKvLegacyOwner = Boolean(legacyOwner);
+    sanitizeSharedKvPrefs(this.state.prefs);
     this._save();
   }
 
@@ -1842,7 +1865,12 @@ export class Store {
           ...this.state,
           prefs: {
             ...this.state.prefs,
-            mediaApiKey: ''
+            mediaApiKey: '',
+            // Sharing identity is device-local: never export it, so a
+            // restored backup cannot impersonate another member.
+            sharedKvEnabled: false,
+            sharedKvId: '',
+            sharedKvLegacyOwner: false
           }
         }
       },
@@ -1871,7 +1899,10 @@ export class Store {
       bgImages: {},
       prefs: {
         ...this.state.prefs,
-        mediaApiKey: ''
+        mediaApiKey: '',
+        sharedKvEnabled: false,
+        sharedKvId: '',
+        sharedKvLegacyOwner: false
       }
     });
     return JSON.stringify({
@@ -1975,6 +2006,13 @@ export class Store {
           merged.cloudSyncEnabled = true;
         }
         merged.approachQrTtlSeconds = sanitizeApproachQrTtl(merged.approachQrTtlSeconds);
+        // Sharing identity belongs to this device, not to the backup:
+        // always keep the current device's settings on restore.
+        merged.sharedKvEnabled = Boolean(this.state?.prefs?.sharedKvEnabled);
+        merged.sharedKvName = String(this.state?.prefs?.sharedKvName || '');
+        merged.sharedKvId = String(this.state?.prefs?.sharedKvId || '');
+        merged.sharedKvLegacyOwner = Boolean(this.state?.prefs?.sharedKvLegacyOwner);
+        sanitizeSharedKvPrefs(merged);
         return merged;
       })(),
       profile: { ...base.profile, ...(payload.profile || {}) },

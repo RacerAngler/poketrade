@@ -3,6 +3,130 @@
 // Opt-in only: Zero external requests unless Host configures a Worker URL.
 // ==========================================================================
 
+
+// Sharing mode owner (v1.8.8): set from prefs at startup/settings save.
+// Only set while sharing mode is enabled; cleared when OFF so no
+// X-PT-Owner header is sent in the unshared state.
+// Sent as X-PT-Owner on host requests so the Worker can separate members.
+let sharedKvOwnerId = '';
+export function setSharedKvOwnerId(id) {
+  const raw = String(id || '').trim().toLowerCase();
+  sharedKvOwnerId = /^[a-z0-9][a-z0-9-]{3,31}$/.test(raw) ? raw : '';
+}
+export function getSharedKvOwnerId() { return sharedKvOwnerId; }
+export function deriveSharedKvId(name) {
+  const norm = String(name || '').trim().toLowerCase();
+  if (!norm) return '';
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < norm.length; i++) {
+    const c = norm.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `m-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+function ownerHeaders() {
+  return sharedKvOwnerId ? { 'X-PT-Owner': sharedKvOwnerId } : {};
+}
+// 403 from a sharing-started Worker without an owner header is NOT an
+// auth failure: distinguish it so the UI can guide the user to turn
+// sharing mode ON instead of blaming the passphrase.
+async function hostAuthReason(resp) {
+  if (resp.status === 403) {
+    const data = await resp.clone().json().catch(() => null);
+    if (data?.error === 'shared_owner_required') return 'shared_owner_required';
+    if (data?.error === 'shared_registry_unavailable') return 'registry_unavailable';
+  }
+  if (resp.status === 503) {
+    const data = await resp.clone().json().catch(() => null);
+    if (data?.error === 'shared_registry_unavailable') return 'registry_unavailable';
+  }
+  return 'auth';
+}
+export async function checkSharedModeStarted({ workerUrl, apiKey }) {
+  const base = normalizeWorkerBaseUrl(workerUrl);
+  const key = String(apiKey || '').trim();
+  if (!base || !key) return { ok: false, reason: 'not_configured', started: false };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const resp = await fetch(`${base}/shared/members`, {
+      method: 'GET',
+      headers: { 'X-API-Key': key },
+      cache: 'no-store',
+      signal: ctrl.signal
+    });
+    if (resp.status === 401) return { ok: false, reason: 'auth', started: false };
+    const data = await resp.json().catch(() => null);
+    if (resp.status === 503 && data?.error === 'shared_registry_unavailable') {
+      return { ok: false, reason: 'registry_unavailable', started: true };
+    }
+    if (!data || typeof data !== 'object') return { ok: false, reason: 'unsupported', started: false };
+    if (!resp.ok || !data.ok) return { ok: false, reason: 'http', status: resp.status, started: false };
+    const members = data.members && typeof data.members === 'object' ? data.members : {};
+    return { ok: true, started: Object.keys(members).length > 0, members, legacyOwnerId: data.legacyOwnerId || '' };
+  } catch (err) {
+    return { ok: false, reason: err?.name === 'AbortError' ? 'timeout' : 'network', started: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export async function registerSharedMember({ workerUrl, apiKey, id, name }) {
+  const base = normalizeWorkerBaseUrl(workerUrl);
+  const key = String(apiKey || '').trim();
+  if (!base || !key) return { ok: false, reason: 'not_configured' };
+  const call = async (method, body) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const resp = await fetch(`${base}/shared/members`, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      const data = await resp.json().catch(() => null);
+      return { resp, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    const { resp, data } = await call('POST', { id, name });
+    if (resp.status === 401) return { ok: false, reason: 'auth', status: resp.status };
+    if (resp.status === 409 && data) return { ok: false, reason: data?.error || 'conflict', members: data?.members || {} };
+    if (resp.status === 503 && data?.error === 'shared_registry_unavailable') {
+      return { ok: false, reason: 'registry_unavailable', status: resp.status };
+    }
+    // Old Workers answer unknown paths with 200 plain text (not 404), so a
+    // non-JSON response means the Worker predates sharing mode.
+    if (!data || typeof data !== 'object') return { ok: false, reason: 'unsupported', status: resp.status };
+    if (!resp.ok || !data?.ok) return { ok: false, reason: 'http', status: resp.status };
+    // Confirm the registration survived (KV has no CAS): re-read the
+    // registry and check our member + legacy-owner assignment match.
+    const conf = await call('GET');
+    if (conf.resp.status === 503 && conf.data?.error === 'shared_registry_unavailable') {
+      return { ok: false, reason: 'registry_unavailable', status: conf.resp.status };
+    }
+    if (!conf.data?.ok || !conf.data.members?.[id] || conf.data.legacyOwnerId !== data.legacyOwnerId) {
+      return { ok: false, reason: 'registration_race', members: conf.data?.members || {} };
+    }
+    return { ok: true, legacyOwner: conf.data.legacyOwnerId === id, legacyOwnerId: conf.data.legacyOwnerId || '', members: conf.data.members || {} };
+  } catch (err) {
+    return { ok: false, reason: err?.name === 'AbortError' ? 'timeout' : 'network' };
+  }
+}
+
+// A cached inbox may only be reused/fetched by its owner. Owner-less
+// entries (created before sharing) belong to the legacy owner.
+export function inboxOwnerMatches(entryOwnerId, currentOwnerId, isLegacyOwner = false) {
+  const entry = String(entryOwnerId || '');
+  const current = String(currentOwnerId || '');
+  if (entry === current) return true;
+  return !entry && Boolean(current) && Boolean(isLegacyOwner);
+}
+
 const UPLOAD_TIMEOUT_MS = 20000;
 const FETCH_TIMEOUT_MS = 6000;
 
@@ -267,6 +391,7 @@ export async function uploadMediaBundle({
     const headers = { 'Content-Type': 'application/json' };
     if (String(apiKey || '').trim()) {
       headers['X-API-Key'] = String(apiKey).trim();
+      Object.assign(headers, ownerHeaders());
     }
     const relayBundle = await compressBundleForUpload(bundle);
     const resp = await fetch(`${baseUrl}/upload`, {
@@ -281,7 +406,7 @@ export async function uploadMediaBundle({
     });
     clearTimeout(timer);
     if (!resp.ok) {
-      return { ok: false, status: resp.status, reason: resp.status === 401 ? 'auth' : resp.status === 413 ? 'too_large' : 'http' };
+      return { ok: false, status: resp.status, reason: (resp.status === 401 || resp.status === 403 || resp.status === 503) ? await hostAuthReason(resp) : resp.status === 413 ? 'too_large' : 'http' };
     }
     const data = await resp.json();
     if (!data || !data.id) return { ok: false, reason: 'bad_response' };
@@ -416,11 +541,11 @@ export async function createHostInbox({ workerUrl, apiKey, ttlSeconds = 86400 })
   try {
     const resp = await fetch(`${base}/inbox/create`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, ...ownerHeaders() },
       body: JSON.stringify({ ttlSeconds }),
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp) };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}` };
     const data = await resp.json();
     if (!data?.inboxId || !data?.writeToken) return { ok: false, reason: 'bad_response' };
@@ -480,10 +605,10 @@ export async function fetchHostInbox({ workerUrl, apiKey, inboxId }) {
   try {
     const resp = await fetch(`${base}/inbox/${encodeURIComponent(id)}`, {
       method: 'GET',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth', items: [] };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp), items: [] };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}`, items: [] };
     const data = await resp.json();
     return {
@@ -509,10 +634,10 @@ export async function testWorkerConnection({ workerUrl, apiKey }) {
   try {
     const resp = await fetch(`${base}/inbox/__ping__`, {
       method: 'GET',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp) };
     if (!resp.ok) return { ok: false, reason: 'unsupported' };
     const data = await resp.json().catch(() => null);
     if (data && Array.isArray(data.items)) {
@@ -632,7 +757,8 @@ export async function publishCloudBoard({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-API-Key': key
+        'X-API-Key': key,
+        ...ownerHeaders()
       },
       body: JSON.stringify({
         payload,
@@ -641,7 +767,7 @@ export async function publishCloudBoard({
       }),
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, status: resp.status, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, status: resp.status, reason: await hostAuthReason(resp) };
     if (resp.status === 413) return { ok: false, status: 413, reason: 'too_large' };
     if (resp.status === 404 || resp.status === 405) return { ok: false, status: resp.status, reason: 'unsupported' };
     if (!resp.ok) return { ok: false, status: resp.status, reason: 'http' };
@@ -748,11 +874,11 @@ export async function fetchCloudBackupSlots({ workerUrl, apiKey }) {
   try {
     const resp = await fetch(`${base}/backup/slots`, {
       method: 'GET',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       cache: 'no-store',
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, status: resp.status, reason: 'auth', slots: [] };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, status: resp.status, reason: await hostAuthReason(resp), slots: [] };
     if (resp.status === 404 || resp.status === 405) return { ok: false, status: resp.status, reason: 'unsupported', slots: [] };
     if (!resp.ok) return { ok: false, status: resp.status, reason: 'http', slots: [] };
     const data = await resp.json().catch(() => null);
@@ -787,12 +913,13 @@ export async function uploadCloudBackupSlot({ workerUrl, apiKey, slot, label = '
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'X-API-Key': key,
+        ...ownerHeaders(),
         'X-Backup-Label': encodeURIComponent(cleanLabel)
       },
       body: backupJson,
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, status: resp.status, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, status: resp.status, reason: await hostAuthReason(resp) };
     if (resp.status === 413) return { ok: false, status: 413, reason: 'too_large' };
     if (resp.status === 404 || resp.status === 405) return { ok: false, status: resp.status, reason: 'unsupported' };
     if (!resp.ok) return { ok: false, status: resp.status, reason: 'http' };
@@ -818,11 +945,11 @@ export async function downloadCloudBackupSlot({ workerUrl, apiKey, slot }) {
   try {
     const resp = await fetch(`${base}/backup/slots/${s}`, {
       method: 'GET',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       cache: 'no-store',
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, status: resp.status, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, status: resp.status, reason: await hostAuthReason(resp) };
     if (resp.status === 404) {
       const ct = resp.headers.get('Content-Type') || '';
       if (ct.includes('application/json')) return { ok: false, status: 404, reason: 'not_found' };
@@ -862,10 +989,10 @@ export async function deleteCloudBackupSlot({ workerUrl, apiKey, slot }) {
   try {
     const resp = await fetch(`${base}/backup/slots/${s}`, {
       method: 'DELETE',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, status: resp.status, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, status: resp.status, reason: await hostAuthReason(resp) };
     if (resp.status === 404 || resp.status === 405) return { ok: false, status: resp.status, reason: 'unsupported' };
     if (!resp.ok) return { ok: false, status: resp.status, reason: 'http' };
     return { ok: true, slot: s };
@@ -900,11 +1027,11 @@ export async function fetchPushPublicKey({ workerUrl, apiKey }) {
   try {
     const resp = await fetch(`${base}/push/public-key`, {
       method: 'GET',
-      headers: { 'X-API-Key': key },
+      headers: { 'X-API-Key': key, ...ownerHeaders() },
       cache: 'no-store',
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp) };
     if (resp.status === 404) return { ok: false, reason: 'unsupported' };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}` };
     const data = await resp.json();
@@ -928,14 +1055,14 @@ export async function registerPushSubscription({ workerUrl, apiKey, subscription
   try {
     const resp = await fetch(`${base}/push/subscribe`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, ...ownerHeaders() },
       body: JSON.stringify({
         subscription: { endpoint: subJson.endpoint },
         ua: String(navigator.userAgent || '').slice(0, 64)
       }),
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth' };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp) };
     if (resp.status === 404) return { ok: false, reason: 'unsupported' };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}` };
     const data = await resp.json();
@@ -957,10 +1084,11 @@ export async function unregisterPushSubscription({ workerUrl, apiKey, endpoint =
   try {
     const resp = await fetch(`${base}/push/unsubscribe`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, ...ownerHeaders() },
       body: JSON.stringify(all ? { all: true } : { endpoint: String(endpoint || '') }),
       signal: ctrl.signal
     });
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp) };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}` };
     const data = await resp.json();
     return { ok: Boolean(data?.ok), subCount: Number(data?.subCount || 0) };
@@ -981,11 +1109,11 @@ export async function sendTestPushNotification({ workerUrl, apiKey }) {
   try {
     const resp = await fetch(`${base}/push/test`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, ...ownerHeaders() },
       body: '{}',
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth', status: resp.status };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp), status: resp.status };
     if (resp.status === 404) return { ok: false, reason: 'unsupported', status: resp.status };
     if (!resp.ok) {
       const errData = await resp.json().catch(() => null);
@@ -1024,18 +1152,19 @@ export async function checkPushSubscriptionStatus({ workerUrl, apiKey, endpoint 
   try {
     const resp = await fetch(`${base}/push/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, ...ownerHeaders() },
       body: JSON.stringify({ endpoint: ep }),
       cache: 'no-store',
       signal: ctrl.signal
     });
-    if (resp.status === 401 || resp.status === 403) return { ok: false, reason: 'auth', registered: false };
+    if (resp.status === 401 || resp.status === 403 || resp.status === 503) return { ok: false, reason: await hostAuthReason(resp), registered: false };
     if (resp.status === 404) return { ok: false, reason: 'unsupported', registered: false };
     if (!resp.ok) return { ok: false, reason: `http_${resp.status}`, registered: false };
     const data = await resp.json();
     return {
       ok: Boolean(data?.ok),
       registered: Boolean(data?.registered),
+      ownerId: String(data?.ownerId || ''),
       subCount: Number(data?.subCount || 0),
       publicKey: String(data?.publicKey || '')
     };
@@ -1077,7 +1206,8 @@ export function loadBoardInboxes(isProto = false) {
         writeToken: String(ent.writeToken),
         createdAt: Number(ent.createdAt || 0),
         expiresAt: exp,
-        ttlSeconds: Number(ent.ttlSeconds || 0)
+        ttlSeconds: Number(ent.ttlSeconds || 0),
+        ownerId: String(ent.ownerId || '')
       });
       if (valid.length >= BOARD_INBOX_MAX_STORED) break;
     }
@@ -1117,7 +1247,8 @@ export function saveBoardInboxes(isProto = false, list = []) {
         writeToken: String(ent.writeToken),
         createdAt: Number(ent.createdAt || now),
         expiresAt: exp,
-        ttlSeconds: Number(ent.ttlSeconds || 0)
+        ttlSeconds: Number(ent.ttlSeconds || 0),
+        ownerId: String(ent.ownerId || '')
       });
       if (clean.length >= BOARD_INBOX_MAX_STORED) break;
     }
@@ -1148,7 +1279,8 @@ export async function ensureBoardInbox({
   workerUrl,
   apiKey,
   ttlSeconds = 604800,
-  minRemainingMs = 0
+  minRemainingMs = 0,
+  legacyOwner = false
 } = {}) {
   const base = normalizeWorkerBaseUrl(workerUrl);
   const key = String(apiKey || '').trim();
@@ -1158,7 +1290,9 @@ export async function ensureBoardInbox({
   const effMinRem = Math.max(60000, Number(minRemainingMs) || Math.round(reqTtl * 0.7 * 1000));
   const now = Date.now();
   const list = loadBoardInboxes(isProto);
+  const currentOwnerId = getSharedKvOwnerId();
   const reusable = list.find((ent) => {
+    if (!inboxOwnerMatches(ent.ownerId, currentOwnerId, legacyOwner)) return false;
     if (ent.baseUrl !== base) return false;
     if (Number(ent.ttlSeconds || 0) !== reqTtl) return false;
     const rem = (Number(ent.expiresAt) || 0) - now;
@@ -1191,7 +1325,8 @@ export async function ensureBoardInbox({
     writeToken: created.writeToken,
     createdAt: now,
     expiresAt: created.expiresAt,
-    ttlSeconds: Number(created.ttlSeconds || reqTtl)
+    ttlSeconds: Number(created.ttlSeconds || reqTtl),
+    ownerId: currentOwnerId
   };
   const saved = saveBoardInboxes(isProto, [entry, ...list.filter((x) => x.inboxId !== entry.inboxId)]);
   const persisted = Boolean(

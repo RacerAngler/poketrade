@@ -1873,6 +1873,7 @@ export class ExportUI {
       });
       if (!pub.ok || !pub.boardRef) {
         const errKey =
+          pub.reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired' :
           pub.reason === 'auth' ? 'toastCloudBoardAuthError' :
           pub.reason === 'too_large' ? 'toastCloudBoardTooLarge' :
           pub.reason === 'unsupported' ? 'toastCloudBoardUnsupported' :
@@ -1929,6 +1930,7 @@ export class ExportUI {
       } else if (!up.skipped) {
         const msgKey =
           up.reason === 'no_key' ? 'toastMediaNoKey' :
+          up.reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired' :
           up.reason === 'auth' ? 'toastMediaAuthError' :
           up.reason === 'too_large' ? 'toastMediaTooLarge' :
           'toastMediaUploadFallback';
@@ -1943,15 +1945,20 @@ export class ExportUI {
         workerUrl: prefs.mediaWorkerUrl,
         apiKey: prefs.mediaApiKey || '',
         ttlSeconds: BOARD_TTL_SEC,
-        minRemainingMs: BOARD_MIN_REMAINING_MS
+        minRemainingMs: BOARD_MIN_REMAINING_MS,
+        legacyOwner: Boolean(prefs.sharedKvEnabled && prefs.sharedKvLegacyOwner)
       });
       if (ibx.ok && ibx.inboxRef) {
         inboxRef = ibx.inboxRef;
         if (Number(ibx.expiresAt) > 0) expiryCandidates.push(Number(ibx.expiresAt));
       } else {
-        const ibxWarnKey = ibx.reason === 'storage_failed'
-          ? 'toastExportInboxStorageFailed'
-          : 'toastExportInboxFailed';
+        const ibxWarnKey = ibx.reason === 'shared_owner_required'
+          ? 'toastSharedKvOwnerRequired'
+          : ibx.reason === 'shared_registry_unavailable'
+            ? 'toastSharedKvRegistryUnavailable'
+            : ibx.reason === 'storage_failed'
+              ? 'toastExportInboxStorageFailed'
+              : 'toastExportInboxFailed';
         warnings.push(t(ibxWarnKey, hLang));
       }
     }

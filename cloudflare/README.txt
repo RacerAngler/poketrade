@@ -20,7 +20,7 @@ PokéTrade Board — Cloudflare Worker セットアップ手順（任意機能�
   「Your subdomain」から変更します（新規作成なら Confirm update はそのまま Update）。
 - STEP 3（プログラム入れ替え）:
   「Create application」→「Deploy Hello World」→「Deploy」で Worker を作成し、
-  Overview のタブ右端「…」→「Edit code」から `worker.js` を開きます。
+  Overview のタブ右端「…」→「Edit code」を開きます。
   見本コードを消して同フォルダの `worker-user.js`（一般ユーザー向け軽量版）を貼り付け、
   Preview 更新（↻）で `PokéTrade User Worker (バージョン番号) OK` を確認後、右上の「Deploy」で
   反映し、左上の `<`（Worker名）で Overview へ戻ります。
@@ -28,7 +28,7 @@ PokéTrade Board — Cloudflare Worker セットアップ手順（任意機能�
     Dismiss（破棄）してから Edit code を開き直してください。運用中 Worker の更新後に
     不具合が出た場合は、Deployments タブ → 前のバージョンの「…」→ Rollback で元に戻せます。
     KV 内のデータは消えません）
-  （※管理機能や共有カタログ配信まで含める場合は `worker.js` を使用します）
+  （※共有カタログ配信専用のWorkerには `worker-catalog.js` を使用します。個人向け機能は含みません）
 - STEP 4（合言葉生成・Secret / Binding 設定・URL 取得）:
   Overview のタブ右端「Settings」を開きます（狭い画面ではタブを横スクロール）。
   1. Runtime variables and secrets >「+ Add variable」:
@@ -75,7 +75,7 @@ v1.5.0 Read-Only Shared Asset Catalog + Smartphone Admin API
 
 2. 将来の独立 RO Worker 分離時:
    - 新しい KV Namespace（例: POKETRADE_CATALOG）と専用 Worker を作成し、
-     Variable name: CATALOG_KV にバインド、同じ worker.js と ADMIN_KEY を設定。
+     Variable name: CATALOG_KV にバインドし、worker-catalog.js と ADMIN_KEY を設定。
    - スマホ管理ツール（ro-catalog-admin）の「バックアップ書き出し」→ 新 Worker へ「復元・移行」を実行。
    - PokéTrade Board の設定タブで「テスト・リハーサル機能」を ON にし、「衣装・背景カタログを使う（オンライン）」の下に表示される「画像カタログの接続先URL」に新 URL を入力するだけで切り替え完了（通常時は非表示。設定済みの値がある場合はテストOFFでも表示）。
 
@@ -256,3 +256,29 @@ v1.8.7 Public Catalog Origin Restriction (worker.js)
   and allowed responses return the matched origin with Vary: Origin.
 - Admin routes (/catalog/admin/*) and personal relay/inbox/board/push/backup
   routes are unaffected so local ro-catalog-admin tools continue to work.
+
+===============================================================================
+v1.8.8 Sharing Mode (Multiple People) (worker-user.js)
+===============================================================================
+- Several people (e.g. family) can share one Worker/KV and UPLOAD_KEY.
+  Each member registers via POST /shared/members (X-API-Key required) and
+  sends an owner id in the X-PT-Owner header on host requests. The first
+  registered member is the legacy owner and keeps the pre-sharing data
+  (bak_slot_1..5, owner-less inbox/board/push records); later members get
+  separate backup slots (bak_<ownerId>_slot_1..5), inboxes, boards, images
+  and Push subscriptions (max 3 devices per member).
+- Once sharing has started (registry key shared_members_v1 exists), host
+  personal routes require a valid X-PT-Owner header; a missing/invalid
+  header is rejected with 403 shared_owner_required instead of silently
+  falling back to legacy-owner access. Devices with sharing mode OFF
+  therefore cannot use cloud features until they turn it on and register.
+- If the registry cannot be read or fails validation, host routes and
+  registration fail closed with 503 shared_registry_unavailable; the
+  registry is never overwritten based on a failed read.
+- Guest routes (media/board fetch, inbox submit) are unchanged. Guest
+  submissions notify only the inbox owner's devices.
+- MANUAL REDEPLOY REQUIRED: user-deployed Worker copies do not auto-update.
+  The Worker owner copies the new worker-user.js from the setup page,
+  pastes it into Edit code in Cloudflare and deploys once (KV, UPLOAD_KEY
+  and bindings are kept; rollback is available). The root response becomes
+  "PokéTrade User Worker v1.8.8 OK".

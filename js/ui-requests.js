@@ -15,7 +15,7 @@ import {
   decodeGuestReturn,
   renderQrToCanvas
 } from './qr.js';
-import { uploadMediaBundle, normalizeWorkerBaseUrl, createHostInbox, fetchHostInbox, encodeInboxRef, publishCloudBoard, loadBoardInboxes, pruneBoardInboxById } from './media-sync.js';
+import { uploadMediaBundle, normalizeWorkerBaseUrl, createHostInbox, fetchHostInbox, encodeInboxRef, publishCloudBoard, loadBoardInboxes, pruneBoardInboxById, getSharedKvOwnerId, inboxOwnerMatches } from './media-sync.js';
 import { resolveCatalogManifestBaseUrl, buildCatalogQrRef } from './catalog-sync.js';
 
 
@@ -147,6 +147,7 @@ export class RequestsUI {
       } else if (!up.skipped) {
         const msgKey =
           up.reason === 'no_key' ? 'toastMediaNoKey' :
+          up.reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired' :
           up.reason === 'auth' ? 'toastMediaAuthError' :
           up.reason === 'too_large' ? 'toastMediaTooLarge' :
           'toastMediaUploadFallback';
@@ -186,6 +187,7 @@ export class RequestsUI {
       });
       if (!pub.ok || !pub.boardRef) {
         const errKey =
+          pub.reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired' :
           pub.reason === 'auth' ? 'toastCloudBoardAuthError' :
           pub.reason === 'too_large' ? 'toastCloudBoardTooLarge' :
           pub.reason === 'unsupported' ? 'toastCloudBoardUnsupported' :
@@ -208,8 +210,12 @@ export class RequestsUI {
     }
 
     const inboxObj = this._hasKvConfigured() ? await this._ensureHostInbox(selectedTtlSec) : null;
-    if (this._hasKvConfigured() && !inboxObj) {
-      this.showToast(t('toastApproachInboxFailed', state.prefs.hostLang));
+    if (this._hasKvConfigured() && !inboxObj?.inboxRef) {
+      const reason = inboxObj?.errorReason || '';
+      const key = reason === 'shared_owner_required' ? 'toastSharedKvOwnerRequired'
+        : reason === 'shared_registry_unavailable' ? 'toastSharedKvRegistryUnavailable'
+        : 'toastApproachInboxFailed';
+      this.showToast(t(key, state.prefs.hostLang), { duration: key === 'toastApproachInboxFailed' ? 3600 : 6200 });
     }
     const inboxRef = inboxObj?.inboxRef || '';
     if (Number(inboxObj?.expiresAt) > 0) expiryCandidates.push(Number(inboxObj.expiresAt));
@@ -623,7 +629,8 @@ export class RequestsUI {
           writeToken: String(obj.writeToken),
           createdAt: Number(obj.createdAt || 0),
           expiresAt: exp,
-          ttlSeconds: Number(obj.ttlSeconds || 86400)
+          ttlSeconds: Number(obj.ttlSeconds || 86400),
+          ownerId: String(obj.ownerId || '')
         });
         if (valid.length >= SCREEN_INBOX_MAX_STORED) break;
       }
@@ -651,7 +658,8 @@ export class RequestsUI {
           writeToken: String(obj.writeToken),
           createdAt: Number(obj.createdAt || now),
           expiresAt: exp,
-          ttlSeconds: Number(obj.ttlSeconds || 86400)
+          ttlSeconds: Number(obj.ttlSeconds || 86400),
+          ownerId: String(obj.ownerId || '')
         });
         if (clean.length >= SCREEN_INBOX_MAX_STORED) break;
       }
@@ -678,14 +686,17 @@ export class RequestsUI {
     const prefs = this.store.getState().prefs || {};
     const base = normalizeWorkerBaseUrl(prefs.mediaWorkerUrl);
     const key = String(prefs.mediaApiKey || '').trim();
-    if (!base || !key) return null;
+    if (!base || !key) return { errorReason: 'not_configured' };
 
     const reqTtl = Math.max(60, Math.min(2592000, Math.round(Number(ttlSeconds) || DEFAULT_APPROACH_QR_TTL_SEC)));
     const minRem = Math.max(60000, Math.round(reqTtl * 0.7 * 1000));
     const now = Date.now();
     const list = this._loadCachedInboxes();
+    const currentOwnerId = getSharedKvOwnerId();
+    const isLegacyOwner = Boolean(prefs.sharedKvEnabled && prefs.sharedKvLegacyOwner);
     const reusable = list.find(
       (ent) =>
+        inboxOwnerMatches(ent.ownerId, currentOwnerId, isLegacyOwner) &&
         ent.baseUrl === base &&
         Number(ent.ttlSeconds || 86400) === reqTtl &&
         (Number(ent.expiresAt) || 0) - now >= minRem
@@ -706,17 +717,18 @@ export class RequestsUI {
         writeToken: created.writeToken,
         createdAt: now,
         expiresAt: created.expiresAt,
-        ttlSeconds: Number(created.ttlSeconds || reqTtl)
+        ttlSeconds: Number(created.ttlSeconds || reqTtl),
+        ownerId: currentOwnerId
       };
       const saved = this._saveCachedInboxes([entry, ...list.filter((x) => x.inboxId !== entry.inboxId)]);
-      if (!saved) return null;
+      if (!saved) return { errorReason: 'storage_failed' };
       return {
         inboxRef: created.inboxRef,
         expiresAt: Number(created.expiresAt) || 0,
         ttlSeconds: entry.ttlSeconds
       };
     }
-    return null;
+    return { errorReason: created.reason || 'http' };
   }
 
   _getInboxSeenKey() {
@@ -783,14 +795,18 @@ export class RequestsUI {
     // Gather all active inbox targets for this Worker: active screen inboxes (up to 4) + printed board inboxes (up to 8)
     const targets = [];
     const seenInboxIds = new Set();
+    const currentOwnerId = getSharedKvOwnerId();
+    const isLegacyOwner = Boolean(prefs.sharedKvEnabled && prefs.sharedKvLegacyOwner);
     const screenInboxes = this._loadCachedInboxes();
     for (const si of screenInboxes) {
+      if (!inboxOwnerMatches(si.ownerId, currentOwnerId, isLegacyOwner)) continue;
       if (si.baseUrl !== base || !si.inboxId || seenInboxIds.has(si.inboxId)) continue;
       seenInboxIds.add(si.inboxId);
       targets.push({ inboxId: si.inboxId, kind: 'screen' });
     }
     const boardInboxes = loadBoardInboxes(IS_PROTO);
     for (const bi of boardInboxes) {
+      if (!inboxOwnerMatches(bi.ownerId, currentOwnerId, isLegacyOwner)) continue;
       if (bi.baseUrl !== base || !bi.inboxId || seenInboxIds.has(bi.inboxId)) continue;
       seenInboxIds.add(bi.inboxId);
       targets.push({ inboxId: bi.inboxId, kind: 'board' });
@@ -813,10 +829,12 @@ export class RequestsUI {
 
       let anyOk = false;
       let anyErr = false;
+      let anySharedOff = false;
       const mergedItems = [];
       for (const { target, res } of results) {
         if (!res.ok) {
           anyErr = true;
+          if (res.reason === 'shared_owner_required') anySharedOff = true;
           continue;
         }
         anyOk = true;
@@ -834,11 +852,11 @@ export class RequestsUI {
       }
 
       if (!anyOk) {
-        if (!silentIfEmpty) this.showToast(t('toastInboxError', lang));
+        if (!silentIfEmpty) this.showToast(t(anySharedOff ? 'toastSharedKvOwnerRequired' : 'toastInboxError', lang), { duration: anySharedOff ? 6000 : 2600 });
         return 0;
       }
       if (!mergedItems.length) {
-        if (!silentIfEmpty) this.showToast(t(anyErr ? 'toastInboxError' : 'toastInboxEmpty', lang));
+        if (!silentIfEmpty) this.showToast(t(anySharedOff ? 'toastSharedKvOwnerRequired' : anyErr ? 'toastInboxError' : 'toastInboxEmpty', lang), { duration: anySharedOff ? 6000 : 2600 });
         return 0;
       }
       // Sort chronologically so newer updates from the same guest apply last
