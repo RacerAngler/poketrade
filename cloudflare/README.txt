@@ -282,3 +282,4 @@ v1.8.8 Sharing Mode (Multiple People) (worker-user.js)
   pastes it into Edit code in Cloudflare and deploys once (KV, UPLOAD_KEY
   and bindings are kept; rollback is available). The root response becomes
   "PokéTrade User Worker v1.8.8 OK".
+
