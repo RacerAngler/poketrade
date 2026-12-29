@@ -623,6 +623,7 @@ export class HostUI {
       roSelections: {},
       roThumbMap: {},
       roParseSeq: 0,
+      csvCatalogLoading: false,
       cropCols: 3,
       cropTarget: 'offer',
       cropImg: null,
@@ -776,6 +777,14 @@ export class HostUI {
         .map((o) => `<option value="${o.val}">⇅ ${escapeHtml(o.label)}</option>`)
         .join('');
       sortSel.value = opts.some((o) => o.val === currentSort) ? currentSort : 'recent';
+      const dirBtn = this._el(`#sort-dir-${type}`);
+      if (dirBtn) {
+        const dir = (type === 'want' ? this.store.getState().prefs.sortDirWant : this.store.getState().prefs.sortDirOffer) === 'desc' ? 'desc' : 'asc';
+        dirBtn.textContent = dir === 'desc' ? '↓' : '↑';
+        dirBtn.setAttribute('aria-pressed', String(dir === 'desc'));
+        dirBtn.setAttribute('aria-label', t('sortDirToggle', lang, { dir: t(dir === 'desc' ? 'sortDirDesc' : 'sortDirAsc', lang) }));
+        dirBtn.title = t(dir === 'desc' ? 'sortDirDesc' : 'sortDirAsc', lang);
+      }
     }
 
     const viewMode = this.store.getState().prefs.hostViewMode || 'list';
@@ -819,8 +828,13 @@ export class HostUI {
         ? (this.store.getState().prefs.sortWant || 'recent')
         : (this.store.getState().prefs.sortOffer || 'recent');
 
+    const sortDir =
+      (type === 'want' ? this.store.getState().prefs.sortDirWant : this.store.getState().prefs.sortDirOffer) === 'desc'
+        ? 'desc'
+        : 'asc';
     return sortPokemonItems(filtered, {
       sortKey,
+      sortDir,
       lang: this.lang,
       pokedex: this.pokedex,
       type
@@ -2439,6 +2453,7 @@ export class HostUI {
     this.bulk.roSelections = {};
     this.bulk.roThumbMap = {};
     this.bulk.roBrowseRow = null;
+    this.bulk.csvCatalogLoading = false;
     document.getElementById('ro-browse-portal')?.remove();
     const roManifestBase = resolveCatalogManifestBaseUrl(this.store.getState().prefs);
     if (roManifestBase && navigator.onLine !== false) {
@@ -2475,63 +2490,55 @@ export class HostUI {
     });
   }
 
-  async _syncMinimalCatalogForCsvRows(rows, { askEnableIfOff = false } = {}) {
-    let prefs = this.store.getState().prefs || {};
-    let enabledJustNow = false;
-    if (!prefs.roCatalogEnabled) {
-      if (!askEnableIfOff) return { synced: false, enabledJustNow: false };
-      const confirmMsg = t('csvCatalogSyncConfirm', this.lang);
-      const approved = typeof window !== 'undefined' && typeof window.confirm === 'function'
-        ? window.confirm(confirmMsg)
-        : false;
-      if (!approved) return { synced: false, enabledJustNow: false };
-      if (typeof this.store.setRoCatalogEnabled === 'function') {
-        this.store.setRoCatalogEnabled(true);
-        enabledJustNow = true;
-      }
-      prefs = this.store.getState().prefs || {};
+  _csvCatalogBaseUrl() {
+    const prefs = this.store.getState().prefs || {};
+    return prefs.roCatalogEnabled === true ? resolveCatalogBaseUrl(prefs) : '';
+  }
+
+  async _loadCatalogForCsv() {
+    if (this.bulk.csvCatalogLoading || this._isRefreshingCatalog) return;
+    const lang = this.lang;
+    const prefs = this.store.getState().prefs || {};
+    const baseUrl = resolveCatalogManifestBaseUrl(prefs);
+    if (!baseUrl || navigator.onLine === false) {
+      this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+      return;
     }
-    const baseUrl = resolveCatalogBaseUrl(prefs);
-    if (!baseUrl) return { synced: false, enabledJustNow };
+    this.bulk.csvCatalogLoading = true;
+    this._renderCsvCatalogLoadBar();
     try {
-      await syncCatalogManifest(baseUrl, { force: true });
-      const entries = [];
-      const seen = new Set();
-      for (const r of rows || []) {
-        if (!r || !r.ok) continue;
-        const d = r.data || r;
-        const shiny = Boolean(d.shiny);
-        for (const it of [r.roCostumeItem, r.roBgItem, d._roCostumeItem, d._roBgItem]) {
-          if (!it || typeof it !== 'object') continue;
-          const resolved = typeof resolveItemAssetKeys === 'function' ? resolveItemAssetKeys(it, shiny) : null;
-          const keys = [
-            resolved?.thumbKey,
-            resolved?.stdKey,
-            it.thumbKey,
-            it.stdKey,
-            it.shinyThumbKey,
-            it.shinyStdKey
-          ].filter(Boolean);
-          const v = it.v || it.version || 1;
-          for (const k of keys) {
-            if (seen.has(k)) continue;
-            seen.add(k);
-            entries.push([k, v]);
-          }
-        }
+      const res = await syncCatalogManifest(baseUrl, { force: true, manual: true });
+      if (!res?.ok || !res.manifest) {
+        this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+        return;
       }
-      if (entries.length > 0) {
-        await fetchCatalogAssetsBatch(baseUrl, entries.slice(0, 40));
+      // Explicit load = opt-in: turn the persistent catalog setting on.
+      this.store.setRoCatalogEnabled(true);
+      this.onCatalogUpdated?.();
+      if ((this._el('#input-bulk-csv')?.value || '').trim()) {
+        await this._parseAndPreviewCsv();
+      } else {
+        this._renderCsvPreviewHtml();
       }
-      return { synced: true, enabledJustNow };
+      this.onStateChanged?.();
+      this.showToast(t('toastRoCatalogEnabled', lang), { duration: 3200 });
     } catch {
-      // Non-blocking: keep CSV import working offline or on transient catalog error
-      return { synced: false, enabledJustNow };
+      this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+    } finally {
+      this.bulk.csvCatalogLoading = false;
+      this._renderCsvCatalogLoadBar();
     }
+  }
+
+  _renderCsvCatalogLoadBar() {
+    // The load bar is rendered inside the CSV preview, directly above the list.
+    // Re-rendering the preview reflects loading / loaded / failed states.
+    if ((this.bulk.csvParsed || []).length) this._renderCsvPreviewHtml();
   }
 
   _renderBulkModal() {
     const lang = this.lang;
+    this._renderCsvCatalogLoadBar();
     this._el('#bulk-modal-title').textContent = t('bulkModalTitle', lang);
     const gTitle = this._el('#bulk-mini-guide-title');
     if (gTitle) gTitle.textContent = t('bulkMiniGuideTitle', lang);
@@ -3095,7 +3102,7 @@ export class HostUI {
 
     // Ensure RO Catalog manifest is available for metadata normalization even when image display is OFF
     const state = this.store.getState();
-    const roBaseUrl = resolveCatalogBaseUrl(state.prefs);
+    const roBaseUrl = this._csvCatalogBaseUrl();
     const roManifestBaseUrl = resolveCatalogManifestBaseUrl(state.prefs);
     let roManifest = roManifestBaseUrl ? getCachedManifest() : null;
     if (roManifestBaseUrl && (!roManifest || roManifest.baseUrl !== roManifestBaseUrl || needsThumbPackMigrationSync(roManifest, roManifestBaseUrl)) && navigator.onLine !== false) {
@@ -3430,7 +3437,7 @@ export class HostUI {
   _buildBulkRoBrowseResultsHtml(row, kind, queryText = '') {
     const lang = this.lang;
     const d = row.data;
-    const roBaseUrl = resolveCatalogBaseUrl(this.store.getState().prefs);
+    const roBaseUrl = this._csvCatalogBaseUrl();
     const roManifestBaseUrl = resolveCatalogManifestBaseUrl(this.store.getState().prefs);
     const manifest = roManifestBaseUrl ? getCachedManifest() : null;
     if (!manifest || !Array.isArray(manifest.items) || !manifest.items.length) {
@@ -3465,7 +3472,7 @@ export class HostUI {
       dedup.push(it);
     }
 
-    const visible = dedup.slice(0, 30);
+    const visible = dedup;
     if (roBaseUrl && visible.length) {
       const missing = [];
       for (const it of visible) {
@@ -3518,10 +3525,7 @@ export class HostUI {
       const isBg = kind === 'bg';
       return `<button class="ro-cand-card${isBg ? ' is-bg-card' : ''}" type="button" data-ro-pick="${row.rowKey}:${kind}:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img${isBg ? ' is-bg' : ''}" src="${ts}" alt="" decoding="async">` : `<span class="ro-cand-img is-empty">${isBg ? '🖼️' : '🎭'}</span>`}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(shTag + cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
     }).join('');
-    const moreHint = dedup.length > visible.length
-      ? `<div class="ro-browse-more">${escapeHtml(t('roBrowseMore', lang, { count: dedup.length - visible.length }))}</div>`
-      : '';
-    return `<div class="ro-cand-grid">${cards}</div>${moreHint}`;
+    return `<div class="ro-cand-grid">${cards}</div>`;
   }
 
   _renderBulkRoBrowsePortal() {
@@ -3656,6 +3660,20 @@ export class HostUI {
       `
       : '';
 
+    const showCsvCatalogBar =
+      this.store.getState().prefs?.roCatalogEnabled !== true;
+    const csvCatalogBarHtml = showCsvCatalogBar
+      ? `
+        <div id="csv-catalog-load-bar" class="guest-ro-load-bar">
+          <div class="guest-ro-load-info">
+            <span class="guest-ro-load-label">${escapeHtml(t('catalogLoadLabel', lang))}</span>
+            <span class="guest-ro-load-note">${escapeHtml(t('catalogLoadNote', lang))}</span>
+          </div>
+          <button id="btn-csv-load-catalog" class="btn btn-secondary btn-xs guest-ro-load-btn" type="button" ${this.bulk.csvCatalogLoading ? 'disabled' : ''}>${escapeHtml(t(this.bulk.csvCatalogLoading ? 'catalogLoadLoading' : 'catalogLoadBtn', lang))}</button>
+        </div>
+      `
+      : '';
+
     const previewEl = this._el('#bulk-csv-preview');
     const prevCsvListScroll = previewEl?.querySelector('.csv-preview-list')?.scrollTop || 0;
     const bulkSheetEl = this._el('#modal-bulk .modal-sheet');
@@ -3666,6 +3684,7 @@ export class HostUI {
         ${escapeHtml(t('bulkPreviewSummaryV2', lang, { ok: okList.length, dup: meta.dupCount || 0, myth: meta.mythCount || 0, err: meta.errCount || 0 }))}${meta.matchedImgCount > 0 ? ` · 🖼️ ${meta.matchedImgCount}/${okList.length}${meta.mergedImgCount > 0 ? ` (→${meta.matchedImgCount - meta.mergedImgCount})` : ''}` : ''}${meta.matchedBgCount > 0 ? ` · 🏞️ ${meta.matchedBgCount}` : ''}${meta.roMatchedCount > 0 ? ` · ☁️ ${meta.roMatchedCount}` : ''}${meta.roAmbiguousCount > 0 ? ` · ⚠️ ${meta.roAmbiguousCount}` : ''}
       </div>
       ${unmatchedBtnHtml}
+      ${csvCatalogBarHtml}
       <div class="csv-preview-list">
         ${parsed
           .map((row) => {
@@ -3859,6 +3878,10 @@ export class HostUI {
 
     this._renderBulkRoBrowsePortal();
 
+    previewEl.querySelector('#btn-csv-load-catalog')?.addEventListener('click', () => {
+      this._loadCatalogForCsv();
+    });
+
     previewEl.querySelectorAll('[data-ro-refresh-unmatched]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this._manualRefreshCatalog({ triggerBtn: btn, reparseCsv: true });
@@ -3883,13 +3906,6 @@ export class HostUI {
       bulkSheetEl.scrollTop = prevBulkSheetScroll;
     }
 
-    const catWrap = this._el('#wrap-csv-catalog-sync');
-      const catChk = this._el('#chk-csv-catalog-sync');
-      const hasCostumeOrBg = this._hasCsvCostumeOrBg(okList);
-      if (catWrap) {
-        catWrap.hidden = okList.length === 0 || !hasCostumeOrBg;
-        if (catChk && catWrap.hidden) catChk.checked = false;
-      }
       const importBtn = this._el('#btn-import-csv');
     importBtn.hidden = okList.length === 0;
     importBtn.textContent = t('btnImportRows', lang, { count: okList.length });
@@ -4014,12 +4030,11 @@ export class HostUI {
     this._el('#btn-bulk-want').addEventListener('click', () => this.openBulkModal('want'));
     this._el('#btn-bulk-offer').addEventListener('click', () => this.openBulkModal('offer'));
 
-    // Always-visible search, clear, voice & sort controls for Want / Offer
+    // Always-visible search, clear & sort controls for Want / Offer
     ['want', 'offer'].forEach((type) => {
       const bar = this._el(`#filter-bar-${type}`);
       const input = bar.querySelector('.filter-search-input');
       const clearBtn = bar.querySelector('.btn-clear-search');
-      const voiceBtn = bar.querySelector('.btn-voice-filter');
       const sortSel = this._el(`#sort-select-${type}`);
 
       const updateSearch = (val) => {
@@ -4038,14 +4053,16 @@ export class HostUI {
         input.value = '';
         updateSearch('');
       });
-      voiceBtn.addEventListener('click', () => {
-        this._startVoiceSearch(input, (txt) => updateSearch(txt));
-      });
       bar.querySelectorAll('.btn-view-toggle').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.store.setViewMode('host', btn.dataset.viewMode);
           this.renderLists();
         });
+      });
+      this._el(`#sort-dir-${type}`)?.addEventListener('click', () => {
+        const cur = (type === 'want' ? this.store.getState().prefs.sortDirWant : this.store.getState().prefs.sortDirOffer) === 'desc' ? 'desc' : 'asc';
+        this.store.setSortDir(type, cur === 'desc' ? 'asc' : 'desc');
+        this.renderLists();
       });
       sortSel.addEventListener('change', (e) => {
         this.store.setSort(type, e.target.value);
@@ -4891,15 +4908,6 @@ export class HostUI {
         this._importingCsv = true;
         if (importBtnEl) importBtnEl.disabled = true;
         try {
-          const catChkEl = this._el('#chk-csv-catalog-sync');
-          let currentValid = this.bulk.csvParsed.filter((r) => r.ok);
-          if (catChkEl && catChkEl.checked && this._hasCsvCostumeOrBg(currentValid)) {
-            const syncRes = await this._syncMinimalCatalogForCsvRows(currentValid, { askEnableIfOff: true });
-            if (syncRes?.enabledJustNow && typeof this._parseAndPreviewCsv === 'function') {
-              await this._parseAndPreviewCsv();
-            }
-          }
-
       const valid = this.bulk.csvParsed.filter((r) => r.ok);
         
       if (!valid.length) return;
@@ -4924,7 +4932,7 @@ export class HostUI {
 
       // Stage 2 (Save Confirmation): Fetch standard-resolution assets ONLY for confirmed RO-linked items
       const importBtn = this._el('#btn-import-csv');
-      const roBaseUrl = resolveCatalogBaseUrl(this.store.getState().prefs);
+      const roBaseUrl = this._csvCatalogBaseUrl();
       const stdJobs = new Map();
       for (const r of valid) {
         const d = r.data;

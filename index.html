@@ -44,11 +44,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="./css/design.css?v=1.8.12">
+  <link rel="stylesheet" href="./css/design.css?v=1.8.13">
   <script>
     (function () {
       window.__ptBootOk = false;
-      var RECOVER_KEY = 'poketrade_boot_recover_v1812';
+      var RECOVER_KEY = 'poketrade_boot_recover_v1813';
       function tryAutoRecover() {
         if (window.__ptBootOk) return;
         try {
@@ -136,8 +136,8 @@
                   <input class="text-input filter-search-input" type="search" autocomplete="off">
                   <button class="btn-clear-search" type="button" aria-label="Clear" hidden>✕</button>
                 </div>
-                <button class="btn btn-icon btn-voice-filter" type="button" aria-label="Voice Search">🎤</button>
                 <select id="sort-select-want" class="sort-select sort-select-inline" aria-label="Sort Want"></select>
+                <button id="sort-dir-want" class="btn btn-icon sort-dir-btn" type="button" aria-pressed="false">↑</button>
                 <div class="view-toggle-group" data-view-scope="host" role="group" aria-label="View Mode">
                   <button class="btn-view-toggle" data-view-mode="list" type="button" aria-label="List View" aria-pressed="true"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                   <button class="btn-view-toggle" data-view-mode="tile" type="button" aria-label="Tile View" aria-pressed="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
@@ -173,8 +173,8 @@
                   <input class="text-input filter-search-input" type="search" autocomplete="off">
                   <button class="btn-clear-search" type="button" aria-label="Clear" hidden>✕</button>
                 </div>
-                <button class="btn btn-icon btn-voice-filter" type="button" aria-label="Voice Search">🎤</button>
                 <select id="sort-select-offer" class="sort-select sort-select-inline" aria-label="Sort Offer"></select>
+                <button id="sort-dir-offer" class="btn btn-icon sort-dir-btn" type="button" aria-pressed="false">↑</button>
                 <div class="view-toggle-group" data-view-scope="host" role="group" aria-label="View Mode">
                   <button class="btn-view-toggle" data-view-mode="list" type="button" aria-label="List View" aria-pressed="true"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                   <button class="btn-view-toggle" data-view-mode="tile" type="button" aria-label="Tile View" aria-pressed="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
@@ -601,6 +601,7 @@
               <button id="btn-guest-clear-search" class="btn-clear-search" type="button" aria-label="Clear" hidden>✕</button>
             </div>
             <select id="select-guest-sort" class="sort-select catalog-sort-select" aria-label="Sort Guest List"></select>
+            <button id="sort-dir-guest" class="btn btn-icon sort-dir-btn" type="button" aria-pressed="false">↑</button>
                 <div id="guest-view-toggle" class="view-toggle-group" data-view-scope="guest" role="group" aria-label="View Mode">
                   <button class="btn-view-toggle" data-view-mode="list" type="button" aria-label="List View" aria-pressed="true"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                   <button class="btn-view-toggle" data-view-mode="tile" type="button" aria-label="Tile View" aria-pressed="false"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="3" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="3" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
@@ -1515,7 +1516,6 @@
             </div>
             <p id="bulk-override-hint" class="field-help" style="margin:2px 0 0;"></p>
           </div>
-
           <details class="bulk-adv-details" id="bulk-ai-adv-details">
             <summary id="lbl-bulk-ai-adv"></summary>
             <div class="field-group" style="margin-top:8px;margin-bottom:6px;">
@@ -1533,7 +1533,6 @@
           </details>
 
           <div id="bulk-csv-preview"></div>
-          <label id="wrap-csv-catalog-sync" class="crop-dedup-row" style="width:100%;margin:6px 0;" hidden><input id="chk-csv-catalog-sync" type="checkbox"><span data-i18n="csvCatalogSyncOptIn">衣装・背景ありCSV：カタログをONにして読込・更新</span></label>
           <button id="btn-import-csv" class="btn btn-primary btn-block" type="button" hidden></button>
         </div>
 
