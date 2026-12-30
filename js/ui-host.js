@@ -82,6 +82,38 @@ function splitBulkCsvLine(rawLine) {
   return cols;
 }
 
+// AI replies copied as a whole contain prose around the CSV code block.
+// Only rows starting with a Type token (WANT/OFFER/LF/FT or the Japanese
+// equivalents) are import data; explanation lines, code fences and blank
+// lines are ignored instead of being counted as parse errors.
+const BULK_CSV_WANT_TOKENS = new Set(['lf', 'want', '欲しい', '求'].map((s) => normalizeQuery(s)));
+const BULK_CSV_OFFER_TOKENS = new Set(['ft', 'offer', '出せる', '譲', '出'].map((s) => normalizeQuery(s)));
+const BULK_CSV_HEADER_TOKENS = new Set(['区分', 'type', '種別'].map((s) => normalizeQuery(s)));
+
+function extractAiCsvLines(rawText) {
+  const out = [];
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || /^```/.test(line) || /^~~~/.test(line)) continue;
+    // Tolerate markdown decoration around a row (quote / bullet / numbering).
+    line = line.replace(/^(?:>\s*|[-*+]\s+|\d+[.)]\s+)+/, '').trim();
+    // Tolerate a markdown table row: | WANT | Pikachu | ... |
+    if (line.startsWith('|')) {
+      const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      if (cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+      line = cells.join(',');
+    }
+    const cols = splitBulkCsvLine(line);
+    if (cols.length < 2 || !String(cols[1] || '').trim()) continue;
+    const firstNorm = normalizeQuery(cols[0]);
+    if (BULK_CSV_HEADER_TOKENS.has(firstNorm)) continue;
+    if (BULK_CSV_WANT_TOKENS.has(firstNorm) || BULK_CSV_OFFER_TOKENS.has(firstNorm)) {
+      out.push(line);
+    }
+  }
+  return out;
+}
+
 function normCsvToken(val) {
   let s = String(val || '').trim().normalize('NFKC');
   s = s.replace(/[\u3041-\u3096]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60));
@@ -415,6 +447,16 @@ function extractCellFromScreenshot(img, rect, cols = 3) {
   return { dataUrl, shiny: isShiny };
 }
 
+function parseImageMeta(name, dataUrl) {
+  const stem = String(name || '').replace(/\.[^.]+$/, '');
+  const isBg = /^bg(?:[_\-]|$)/i.test(stem);
+  const mNum = stem.match(/^0*(\d+)(?:[_\-\s]|$)/);
+  const numPrefix = mNum ? parseInt(mNum[1], 10) : null;
+  const normStem = stem.toLowerCase().replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+/g, ' ').trim();
+  const tokens = normStem.split(/\s+/).filter(Boolean);
+  return { name, stem: stem.toLowerCase(), normStem, tokens, numPrefix, dataUrl, isBg };
+}
+
 async function inflateRawBytes(bytes) {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('DecompressionStream not supported');
@@ -427,7 +469,7 @@ async function inflateRawBytes(bytes) {
   return new Uint8Array(ab);
 }
 
-async function extractAssetsFromZip(zipFile) {
+export async function extractAssetsFromZip(zipFile) {
   const buf = await zipFile.arrayBuffer();
   const view = new DataView(buf);
   const u8 = new Uint8Array(buf);
@@ -503,30 +545,20 @@ async function extractAssetsFromZip(zipFile) {
   return { images, csvText, csvName };
 }
 
-function parseImageMeta(name, dataUrl) {
-  const stem = String(name || '').replace(/\.[^.]+$/, '');
-  const isBg = /^bg(?:[_\-]|$)/i.test(stem);
-  const mNum = stem.match(/^0*(\d+)(?:[_\-\s]|$)/);
-  const numPrefix = mNum ? parseInt(mNum[1], 10) : null;
-  const normStem = stem.toLowerCase().replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+/g, ' ').trim();
-  const tokens = normStem.split(/\s+/).filter(Boolean);
-  return { name, stem: stem.toLowerCase(), normStem, tokens, numPrefix, dataUrl, isBg };
-}
-
-function getAiCropCsvPrompt(lang = 'en') {
+function getAiSingleZipPrompt(lang = 'en') {
   const reportLang = getPromptReportLangName(lang);
   return [
-    'Read the attached Pokémon GO screenshot(s) (box list and/or individual detail screens) and return TWO outputs (a ZIP file + a headerless 11-column CSV code block):',
+    'Read the attached Pokémon GO screenshot of ONE Pokémon (individual detail screen) and return ONE ZIP file containing a headerless 11-column CSV file (list.csv, exactly ONE row for that single Pokémon) plus any needed cropped images:',
     '',
     'Language Rule:',
     '- Perform all internal processing and CSV formatting in English.',
     `- Write all progress updates and your final processing report in ${reportLang}.`,
     '',
-    'Step 0 — Classify EVERY Pokémon first before creating any image:',
+    'Step 0 — Classify the single Pokémon first before creating any image:',
     '- Costume check: Is this a Costume Pokémon (hat/outfit/event costume)? If NO (standard/normal/regional/origin/Unown/Vivillon/Furfrou/Spinda/Oricorio/Gigantamax), DO NOT crop or export a Pokémon PNG. Leave ImageFile BLANK.',
     '- Background check: Does the screenshot show a Location Background or Special Background? If YES, you MUST create a background image file and link it in BgImageFile.',
     '',
-    '1) A ZIP file containing ONLY needed custom images (Costume Pokémon PNGs and/or Background images) AND optionally the CSV file (e.g. list.csv) inside the same ZIP:',
+    '1) A ZIP file containing the CSV file (list.csv, exactly one row) AND ONLY needed custom images (Costume Pokémon PNG and/or Background image):',
     '[A] Costume Pokémon PNGs (RGBA, transparent background) — STRICTLY COSTUME POKÉMON ONLY:',
     '- NEVER crop or include PNGs for non-costume Pokémon (e.g. normal Mewtwo, Charizard, Galarian Zapdos, etc.) because the app uses official artwork automatically.',
     '- For Costume Pokémon only: name PNGs in reading order (e.g. 01_pikachu_coat.png), cleanly isolate ONLY the Pokémon + its costume onto a fully transparent RGBA background, tightly crop (~2-3% padding), and center into a 256x256 square PNG.',
@@ -541,9 +573,9 @@ function getAiCropCsvPrompt(lang = 'en') {
     '- Create a reusable background image (JPEG or PNG, e.g. bg_tokyo.jpg, bg_tainan.jpg, bg_wild_area.jpg) and include it in the ZIP.',
     '- If image editing/generation is available, cleanly remove the Pokémon, CP arc, icons, and white info panel to reconstruct the scenic background. If only Python is available, crop the upper scenic background area cleanly and save it.',
     '- Reuse identical background images: if multiple Pokémon share the same Location/Special background, include only ONE background file in the ZIP and reuse the exact same filename in the BgImageFile column.',
-    '- If NO costume Pokémon AND NO special/location backgrounds exist, state that no ZIP is needed and output only the CSV.',
+    '- If NO costume Pokémon AND NO special/location background exists, the ZIP contains only list.csv.',
     '',
-    '2) A headerless CSV code block in reading order with EXACTLY 11 columns on every row:',
+    '2) The headerless CSV inside the ZIP (list.csv) with EXACTLY 11 columns and exactly ONE row:',
     'Type,PokemonName,Form,Shiny,Background,Gigantamax,SpecialMove,Qty,Note,ImageFile,BgImageFile',
     'Rules:',
     '- Type: OFFER (For Trade; default) or WANT (Looking For). FT / LF are also accepted.',
@@ -559,12 +591,11 @@ function getAiCropCsvPrompt(lang = 'en') {
     '- Always include all 11 columns (10 commas per row) even when ImageFile or BgImageFile is blank.',
     '- Exclude untradable Mythical Pokémon (Mew, Celebi, Jirachi, Deoxys, Darkrai, Genesect, Hoopa, Zarude). Meltan and Melmetal ARE tradable and may be included.',
     '',
-    'Example:',
-    'OFFER,Mewtwo,normal,no,location,no,no,1,Tokyo LBG,,bg_tokyo.jpg',
-    'OFFER,Pikachu,Safari Hat,yes,location,no,no,1,,01_pikachu_safari.png,bg_tokyo.jpg',
-    'WANT,Zapdos,galar,no,none,no,no,1,,,'
+    'Example (one row only):',
+    'OFFER,Pikachu,Safari Hat,yes,location,no,no,1,Tokyo LBG,01_pikachu_safari.png,bg_tokyo.jpg'
   ].join('\n');
 }
+
 
 export class HostUI {
   constructor({ store, pokedex, showToast, onStateChanged, onCatalogUpdated, syncModalLock }) {
@@ -610,8 +641,7 @@ export class HostUI {
 
     // Bulk modal state (Append default / Replace selectable)
     this.bulk = {
-      activeTab: 'crop',
-      aiMode: 'text',
+      activeTab: 'csv',
       importMode: 'append',
       overrideTarget: 'auto',
       defaultType: 'offer',
@@ -631,8 +661,6 @@ export class HostUI {
       cropRowHPct: 18,
       cropDedupImg: true,
       bulkDedupImg: true,
-      selectedBgImageId: '',
-      selectedRoBgItem: null,
       cropSelected: new Set(),
       cropItems: [],
       cropBatchDex: 25,
@@ -856,11 +884,20 @@ export class HostUI {
     }
 
     if (!filtered.length) {
-      const emptyMsg =
-        items.length === 0
-          ? t(type === 'want' ? 'emptyListInitialWant' : 'emptyListInitialOffer', lang)
-          : t('emptyList', lang);
-      grid.innerHTML = `<div class="empty-card">${escapeHtml(emptyMsg)}</div>`;
+      if (items.length === 0) {
+        grid.innerHTML = `
+          <div class="empty-card empty-start-card">
+            <strong class="empty-start-title">${escapeHtml(t('emptyStartTitle', lang))}</strong>
+            <p class="empty-start-desc">${escapeHtml(t(type === 'want' ? 'emptyStartDescWant' : 'emptyStartDescOffer', lang))}</p>
+            <div class="empty-start-actions">
+              <button class="btn btn-primary empty-start-btn empty-start-btn-primary" type="button" data-empty-bulk="${type}">${escapeHtml(t('btnEmptyListImage', lang))}</button>
+              <button class="btn btn-primary empty-start-btn" type="button" data-empty-add="${type}">${escapeHtml(t('btnEmptyAdd', lang))}</button>
+              <button class="btn btn-secondary empty-start-btn empty-start-btn-rapid" type="button" data-empty-rapid="${type}">${escapeHtml(t('btnEmptyRapid', lang))}</button>
+            </div>
+          </div>`;
+      } else {
+        grid.innerHTML = `<div class="empty-card">${escapeHtml(t('emptyList', lang))}</div>`;
+      }
       return;
     }
 
@@ -914,6 +951,8 @@ export class HostUI {
     if (!show) return;
     const txt = this._el('#next-step-banner-text');
     if (txt) txt.textContent = t('nextStepBannerText', lang);
+    const btnA = this._el('#btn-next-step-approach');
+    if (btnA) btnA.textContent = t('nextStepBtnApproach', lang);
     const btnP = this._el('#btn-next-step-print');
     if (btnP) btnP.textContent = t('nextStepBtnPrint', lang);
     const btnC = this._el('#btn-next-step-catalog');
@@ -1248,29 +1287,6 @@ export class HostUI {
     return (tKey && this.roThumbCache[tKey]) || (sKey && this.roThumbCache[sKey]) || '';
   }
 
-  async _prepareBulkRoBgPayload() {
-    const bItem = this.bulk.selectedRoBgItem;
-    if (!bItem) return { bgKind: '', roFields: null };
-    const k = resolveItemAssetKeys(bItem, false);
-    const roBaseUrl = resolveCatalogBaseUrl(this.store.getState().prefs);
-    let pendingStd = false;
-    if (roBaseUrl && k.stdKey) {
-      const resMap = await fetchCatalogAssetsBatch(roBaseUrl, [[k.stdKey, k.v]]);
-      if (!resMap.get(k.stdKey)?.ok) pendingStd = true;
-    }
-    return {
-      bgKind: bItem.bgKind === 'special' ? 'special' : 'location',
-      roFields: {
-        roBgId: bItem.id,
-        roBgThumbKey: k.thumbKey,
-        roBgStdKey: k.stdKey,
-        roBgVer: k.v,
-        ...(bItem.label ? { roBgLabel: bItem.label } : {}),
-        ...(pendingStd ? { roBgPendingStd: true } : {})
-      }
-    };
-  }
-
   openAddModal(type) {
     this._resetPickerAutoScrollState({ costume: false, bg: false });
     this.editor = {
@@ -1584,6 +1600,12 @@ export class HostUI {
     const activePreviewUrl = ed.pendingCustomImage || (ed.customImageId ? this.store.getCustomImage(ed.customImageId) : '') || this._resolveRoPreviewSrc(ed.roCostume, 'costume');
     const lblCImg = this._el('#lbl-custom-img');
     if (lblCImg) lblCImg.textContent = t('fieldCustomImage', lang);
+    const lblAdvanced = this._el('#lbl-advanced-title');
+    if (lblAdvanced) lblAdvanced.textContent = t('advancedTitle', lang);
+    const btnOpenSingleAi = this._el('#btn-open-single-ai-zip');
+    if (btnOpenSingleAi) btnOpenSingleAi.textContent = t('singleAiTitle', lang);
+    const lblBgField = this._el('#lbl-bg-img-field');
+    if (lblBgField) lblBgField.textContent = t('fieldBgImage', lang);
     const btnPickCImg = this._el('#btn-pick-custom-img');
     if (btnPickCImg) btnPickCImg.textContent = t('btnPickCustomImage', lang);
     const btnClrCImg = this._el('#btn-clear-custom-img');
@@ -2438,9 +2460,291 @@ export class HostUI {
     );
   }
 
-  openBulkModal(defaultType) {
+
+  async _copySingleAiPrompt() {
+    const prompt = this._appendRoCatalogHintToPrompt(getAiSingleZipPrompt(this.lang));
+    try {
+      await navigator.clipboard.writeText(prompt);
+      this.showToast(t('toastPromptCopied', this.lang));
+    } catch {
+      window.prompt('Copy:', prompt);
+    }
+  }
+
+  _openSingleAiZipModal() {
+    const lang = this.lang;
+    this._singleAiZipReady = false;
+    const title = this._el('#single-ai-zip-title');
+    if (title) title.textContent = t('singleAiTitle', lang);
+    const hint = this._el('#single-ai-zip-hint');
+    if (hint) hint.textContent = t('singleAiHint', lang);
+    const acc = this._el('#single-ai-zip-accuracy');
+    if (acc) acc.textContent = t('aiAccuracyNote', lang);
+    const copyBtn = this._el('#btn-single-ai-zip-copy');
+    if (copyBtn) copyBtn.textContent = t('btnListImageCopyPrompt', lang);
+    const pickBtn = this._el('#btn-single-ai-zip-pick');
+    if (pickBtn) pickBtn.textContent = t('btnPickSingleAiZip', lang);
+    const regBtn = this._el('#btn-single-ai-zip-register');
+    if (regBtn) { regBtn.textContent = t('btnRegisterSingleAiZip', lang); regBtn.hidden = true; }
+    const summaryEl = this._el('#single-ai-zip-summary');
+    if (summaryEl) { summaryEl.textContent = ''; summaryEl.hidden = true; }
+    this._el('#modal-single-ai-zip').hidden = false;
+    this.syncModalLock();
+  }
+
+  // Single-Pokémon AI ZIP import (same asset-ZIP format as the former
+  // bulk import): one CSV row + cropped costume/background images.
+  // Edit mode keeps the species locked and updates attributes + images.
+  async _handleSingleAiZipFile(file) {
+    if (!file) return false;
+    let extracted;
+    try {
+      extracted = await extractAssetsFromZip(file);
+    } catch {
+      extracted = { images: [], csvText: '' };
+    }
+    if (!extracted.csvText) {
+      this.showToast(t('toastSingleAiFailed', this.lang), { duration: 4200 });
+      return false;
+    }
+    return this._applySingleAiZip(extracted.csvText, extracted.images || []);
+  }
+
+  async _applySingleAiZip(csvText, images) {
+    const lang = this.lang;
+    const ed = this.editor;
+    if (!ed) return false;
+    const csvLines = extractAiCsvLines(csvText);
+    const lines = csvLines.length
+      ? csvLines
+      : String(csvText || '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !/^```/.test(l) && !/^~~~/.test(l));
+    let parsed = null;
+    for (const line of lines) {
+      let cols = splitBulkCsvLine(line);
+      if (cols.length < 2) continue;
+      const firstNorm = normalizeQuery(cols[0]);
+      if (BULK_CSV_HEADER_TOKENS.has(firstNorm)) continue;
+      // Tolerate a row without the Type column.
+      if (!BULK_CSV_WANT_TOKENS.has(firstNorm) && !BULK_CSV_OFFER_TOKENS.has(firstNorm)
+          && this.pokedex.resolveByNameOrDex(cols[0])
+          && !this.pokedex.resolveByNameOrDex(cols[1])) {
+        cols = ['OFFER', ...cols];
+      }
+      const entry = this.pokedex.resolveByNameOrDex(cols[1]);
+      if (!entry || this.pokedex.isUntradableMythical(entry.dex)) continue;
+      let rawFormCol = String(cols[2] || '').trim();
+      let gender = '';
+      const gSuffix = rawFormCol.match(/(?:\s*[(（]\s*(male|female|オス|メス|♂|♀)\s*[)）]|\s*(♂|♀))\s*$/i);
+      if (gSuffix) {
+        const gTok = (gSuffix[1] || gSuffix[2] || '').toLowerCase();
+        gender = (gTok === 'female' || gTok === 'メス' || gTok === '♀') ? 'f' : 'm';
+        rawFormCol = rawFormCol.slice(0, gSuffix.index).trim();
+      }
+      const { form, formLabel } = parseFormToken(rawFormCol, entry.dex);
+      parsed = {
+        entry,
+        form,
+        formLabel,
+        gender,
+        shiny: parseBoolToken(cols[3]),
+        bg: parseBgToken(cols[4]),
+        gmax: parseBoolToken(cols[5]),
+        move: parseBoolToken(cols[6]),
+        qty: Math.max(1, parseInt(cols[7], 10) || 1),
+        note: String(cols[8] || '').trim().slice(0, 24),
+        imageFile: String(cols[9] || '').trim(),
+        bgImageFile: String(cols[10] || '').trim()
+      };
+      break;
+    }
+    if (!parsed) {
+      this.showToast(t('toastSingleAiFailed', lang), { duration: 4200 });
+      return false;
+    }
+    // Edit mode: never overwrite a different species' attributes/images.
+    if (ed.mode === 'edit' && parsed.entry.dex !== ed.selectedDex) {
+      const curNames = this.pokedex.getNames(ed.selectedDex);
+      const zipNames = this.pokedex.getNames(parsed.entry.dex);
+      const msg = t('singleAiZipSpeciesMismatch', lang, {
+        zip: `${zipNames[lang] || zipNames.en || ''} #${parsed.entry.dex}`,
+        current: `${curNames[lang] || curNames.en || ''} #${ed.selectedDex}`
+      });
+      this.showToast(msg, { duration: 5200 });
+      const summaryEl = this._el('#single-ai-zip-summary');
+      if (summaryEl) { summaryEl.textContent = `⚠️ ${msg}`; summaryEl.hidden = false; }
+      const regBtn = this._el('#btn-single-ai-zip-register');
+      if (regBtn) regBtn.hidden = true;
+      this._singleAiZipReady = false;
+      return false;
+    }
+    // Attach cropped images from the ZIP (same asset-ZIP format as the
+    // former bulk import): only when ImageFile / BgImageFile names one.
+    // A blank column means no image; never guess from other ZIP files.
+    const findImg = (fileName) => {
+      const base = String(fileName || '').split('/').pop().trim().toLowerCase();
+      if (!base) return null;
+      return images.find((im) => im.name.toLowerCase() === base) || null;
+    };
+    const costumeImg = findImg(parsed.imageFile);
+    const bgImg = findImg(parsed.bgImageFile);
+    let costumeDataUrl = '';
+    let bgDataUrl = '';
+    const failedImages = [];
+    if (parsed.imageFile && !costumeImg) failedImages.push(parsed.imageFile);
+    if (parsed.bgImageFile && !bgImg) failedImages.push(parsed.bgImageFile);
+    if (costumeImg) {
+      try { costumeDataUrl = await compressCustomImageFile(costumeImg.blob, 256); }
+      catch { failedImages.push(costumeImg.name); }
+      if (!costumeDataUrl && !failedImages.includes(costumeImg.name)) failedImages.push(costumeImg.name);
+    }
+    if (bgImg) {
+      try { bgDataUrl = await compressBgImageFile(bgImg.blob, 360); }
+      catch { failedImages.push(bgImg.name); }
+      if (!bgDataUrl && !failedImages.includes(bgImg.name)) failedImages.push(bgImg.name);
+    }
+    if (failedImages.length) {
+      this.showToast(t('toastSingleAiImageFailed', lang, { names: failedImages.join(', ') }), { duration: 5200 });
+    }
+
+    // Edit mode keeps the species locked; attributes still apply.
+    if (ed.mode !== 'edit') {
+      ed.selectedDex = parsed.entry.dex;
+      const picker = getSpecialPickerForDex(parsed.entry.dex);
+      if (picker?.multi) {
+        ed.unownSelected = new Set([/^[A-Z!?]$/.test(parsed.form) ? parsed.form : 'A']);
+      }
+    }
+    ed.form = parsed.form;
+    ed.customForm = parsed.form === 'costume' ? String(parsed.formLabel || '').slice(0, 64) : '';
+    ed.gender = parsed.gender;
+    ed.shiny = parsed.shiny;
+    ed.bg = parsed.bg;
+    ed.gmax = parsed.gmax && hasGmaxForDex(ed.selectedDex);
+    ed.move = parsed.move;
+    if (ed.type === 'offer') ed.qty = parsed.qty;
+    ed.note = parsed.note;
+    ed.roCostume = null;
+    ed.roBg = null;
+    if (costumeDataUrl) {
+      ed.pendingCustomImage = costumeDataUrl;
+      ed.pendingCustomImageLabel = parsed.formLabel || costumeImg.name;
+      ed.customImageId = '';
+    }
+    if (bgDataUrl) {
+      ed.pendingBgImage = bgDataUrl;
+      ed.pendingBgImageLabel = parsed.note || bgImg.name;
+      ed.bgImageId = '';
+      if (ed.bg === 'none') ed.bg = 'location';
+    }
+    ed.roCostumeQuery = '';
+    ed.roBgQuery = '';
+
+    const prefs = this.store.getState().prefs || {};
+    if (prefs.roCatalogEnabled === true) {
+      const manifestBase = resolveCatalogManifestBaseUrl(prefs);
+      let manifest = manifestBase ? getCachedManifest() : null;
+      if (manifestBase && (!manifest || manifest.baseUrl !== manifestBase) && navigator.onLine !== false) {
+        const syncRes = await syncCatalogManifest(manifestBase, { ifMissingOnly: true }).catch(() => null);
+        if (syncRes?.manifest) manifest = syncRes.manifest;
+      }
+      if (manifest?.items?.length) {
+        const match = matchCatalogForCsvRow(manifest, {
+          dex: ed.selectedDex,
+          pokemonNames: [parsed.entry.names?.en, parsed.entry.names?.ja].filter(Boolean),
+          form: parsed.form,
+          formLabel: parsed.formLabel,
+          gender: parsed.gender,
+          shiny: parsed.shiny,
+          bg: parsed.bg,
+          note: parsed.note,
+          imageCol: '',
+          bgImageCol: ''
+        });
+        if (match.costume.status === 'matched' && match.costume.best && !ed.pendingCustomImage && !ed.customImageId) {
+          const item = match.costume.best;
+          const k = resolveItemAssetKeys(item, parsed.shiny);
+          if (!k.missingAsset) {
+            ed.roCostume = {
+              roCostumeId: item.id,
+              roCostumeThumbKey: k.thumbKey,
+              roCostumeStdKey: k.stdKey,
+              roCostumeVer: k.v,
+              label: item.label || '',
+              usedNormalFallback: Boolean(k.usedNormalFallback)
+            };
+            ed.form = 'costume';
+            ed.customForm = String(item.label || '').slice(0, 64);
+          }
+        }
+        if (match.bg.status === 'matched' && match.bg.best && !ed.pendingBgImage && !ed.bgImageId) {
+          const item = match.bg.best;
+          const k = resolveItemAssetKeys(item, false);
+          if (!k.missingAsset) {
+            ed.roBg = {
+              roBgId: item.id,
+              roBgThumbKey: k.thumbKey,
+              roBgStdKey: k.stdKey,
+              roBgVer: k.v,
+              label: item.label || ''
+            };
+            ed.bg = item.bgKind === 'special' ? 'special' : 'location';
+          }
+        }
+      }
+    }
+
+    this._resetPickerAutoScrollState({ costume: Boolean(ed.roCostume), bg: Boolean(ed.roBg) });
+    this._renderAddModal();
+    const names = this.pokedex.getNames(ed.selectedDex);
+    const summaryEl = this._el('#single-ai-zip-summary');
+    if (summaryEl) {
+      const parts = [
+        `${names[lang] || names.en || ''} #${ed.selectedDex}`,
+        parsed.formLabel || parsed.form,
+        parsed.shiny ? '✨' : '',
+        parsed.bg !== 'none' ? parsed.bg : '',
+        costumeDataUrl && costumeImg ? `🖼️ ${costumeImg.name}` : '',
+        bgDataUrl && bgImg ? `🏞️ ${bgImg.name}` : ''
+      ].filter(Boolean).join(' / ');
+      summaryEl.textContent = `${parts} — ${t('singleAiZipReady', lang)}`;
+      summaryEl.hidden = false;
+    }
+    const regBtn = this._el('#btn-single-ai-zip-register');
+    if (regBtn) regBtn.hidden = false;
+    this._singleAiZipReady = true;
+    return true;
+  }
+
+
+  async _registerSingleAiZip() {
+    if (!this._singleAiZipReady) return;
+    this._singleAiZipReady = false;
+    this._el('#modal-single-ai-zip').hidden = true;
+    await this._saveAddModal();
+    this.syncModalLock();
+  }
+
+  async _copyAiCsvPrompt() {
+    const prompt = this._appendRoCatalogHintToPrompt(getAiCsvPrompt(this.lang));
+    try {
+      await navigator.clipboard.writeText(prompt);
+      this.bulk.aiPromptCopied = true;
+      this._renderBulkModal();
+      this.showToast(t('toastPromptCopied', this.lang));
+      // No scroll/focus here: moving the screen right after copying hides
+      // the steps and the toast. The paste field highlight (is-paste-next)
+      // already marks where the reply goes.
+    } catch {
+      window.prompt('Copy:', prompt);
+    }
+  }
+
+  openBulkModal(defaultType, initialTab = 'csv') {
     this.bulk.defaultType = defaultType;
-    this.bulk.aiMode = 'text';
+    this.bulk.activeTab = ['csv', 'crop', 'rapid'].includes(initialTab) ? initialTab : 'csv';
     this.bulk.overrideTarget = 'auto';
     this.bulk.mismatchDismissed = false;
     this.bulk.aiPromptCopied = false;
@@ -2469,13 +2773,24 @@ export class HostUI {
     this._el('#btn-import-csv').hidden = true;
     const guideEl = this._el('#bulk-mini-guide');
     if (guideEl) {
-      guideEl.hidden = Boolean(this.store.getState().meta?.bulkGuideSeen);
+      // The list-image card now carries the steps; the mini guide (old
+      // tab-first flow) stays behind the ? toggle to avoid duplication.
+      guideEl.hidden = true;
     }
     this._renderBulkModal();
     this._el('#modal-bulk').hidden = false;
     this.syncModalLock();
   }
 
+
+  _openBulkTab(tab) {
+    this.bulk.activeTab = tab;
+    this.bulk.aiPromptCopied = false;
+    this.bulk.aiReturnedFromExt = false;
+    this._renderBulkModal();
+    const panel = this._el(tab === 'rapid' ? '#bulk-panel-rapid' : tab === 'crop' ? '#bulk-panel-crop' : '#bulk-panel-csv');
+    panel?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   _hasCsvCostumeOrBg(rows) {
     if (!Array.isArray(rows)) return false;
@@ -2548,72 +2863,32 @@ export class HostUI {
     if (gs1) gs1.textContent = t('bulkMiniStep1', lang);
     if (gs2) gs2.textContent = t('bulkMiniStep2', lang);
     if (gs3) gs3.textContent = t('bulkMiniStep3', lang);
-    const bgBar = this._el('#bulk-bg-apply-bar');
-    const bgGrid = this._el('#bulk-bg-lib-grid');
-    const bgLbl = this._el('#lbl-bulk-bg-apply');
-    const bgClr = this._el('#btn-bulk-bg-clear');
-    if (bgBar && bgGrid) {
-      const savedBgs = this.store.getBgImagesList();
-      const manifest = getCachedManifest();
-      const roBgs = this.store.getState().prefs?.roCatalogEnabled === true && manifest?.items?.length
-        ? manifest.items
-            .filter((it) => it.kind === 'bg')
-            .sort((a, b) => {
-              const cmp = String(a?.label || '').localeCompare(String(b?.label || ''), undefined, { numeric: true, sensitivity: 'base' });
-              return cmp !== 0 ? cmp : String(a?.id || '').localeCompare(String(b?.id || ''));
-            })
-        : [];
-      if (savedBgs.length > 0 || roBgs.length > 0) {
-        bgBar.hidden = false;
-        if (bgLbl) bgLbl.textContent = t('labelBulkBgApply', lang);
-        if (bgClr) {
-          bgClr.textContent = t('btnClearBgImg', lang);
-          bgClr.hidden = !(this.bulk.selectedBgImageId || this.bulk.selectedRoBgItem);
-        }
-        const localHtml = savedBgs
-          .map(({ id, dataUrl, label }) => {
-            const isSel = !this.bulk.selectedRoBgItem && this.bulk.selectedBgImageId === id;
-            return `<button class="custom-img-lib-btn${label ? ' has-caption' : ''}${isSel ? ' is-selected' : ''}" type="button" data-bulk-bg-id="${id}" title="${escapeHtml(label || '')}"><img src="${dataUrl}" alt="" style="object-fit:cover;" decoding="async">${label ? `<span class="img-lib-caption">${escapeHtml(label)}</span>` : ''}</button>`;
-          })
-          .join('');
-        const roHtml = roBgs
-          .map((it) => {
-            const k = resolveItemAssetKeys(it, false);
-            const src = (k.thumbKey && (this.roThumbCache[k.thumbKey] || resolveBgImage({ roBgThumbKey: k.thumbKey }))) || '';
-            const lazyAttr = (!src && k.thumbKey)
-              ? ` data-lazy-thumb-key="${escapeHtml(k.thumbKey)}" data-lazy-thumb-ver="${Number(k.v) || 1}"`
-              : '';
-            const isSel = this.bulk.selectedRoBgItem?.id === it.id;
-            const kindBadge = it.bgKind === 'special' ? '☁️🎆' : '☁️🗺️';
-            return `<button class="custom-img-lib-btn has-caption${isSel ? ' is-selected' : ''}" type="button" data-bulk-ro-bg-id="${escapeHtml(it.id)}"${lazyAttr} title="${escapeHtml(it.label || '')}">${src ? `<img src="${src}" alt="" style="object-fit:cover;" decoding="async">` : `<span class="ro-thumb-placeholder">☁️</span>`}<span class="bg-kind-badge" aria-hidden="true">${kindBadge}</span><span class="img-lib-caption">${escapeHtml(it.label || '')}</span></button>`;
-          })
-          .join('');
-        bgGrid.innerHTML = localHtml + roHtml;
-        bgGrid.querySelectorAll('[data-bulk-bg-id]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const id = btn.dataset.bulkBgId || '';
-            this.bulk.selectedRoBgItem = null;
-            this.bulk.selectedBgImageId = this.bulk.selectedBgImageId === id ? '' : id;
-            this._renderBulkModal();
-          });
-        });
-        bgGrid.querySelectorAll('[data-bulk-ro-bg-id]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const found = roBgs.find((x) => x.id === btn.dataset.bulkRoBgId) || null;
-            this.bulk.selectedBgImageId = '';
-            this.bulk.selectedRoBgItem = this.bulk.selectedRoBgItem?.id === found?.id ? null : found;
-            this._renderBulkModal();
-          });
-        });
-        this._observeLazyRoThumbs(bgGrid, { slotKey: 'bulk-ro-bg', cover: true, root: bgGrid });
-      } else {
-        this._disconnectLazyRoThumbs('bulk-ro-bg');
-        bgBar.hidden = true;
-        bgGrid.innerHTML = '';
-        this.bulk.selectedBgImageId = '';
-        this.bulk.selectedRoBgItem = null;
-      }
-    }
+    const liTitle = this._el('#bulk-list-image-title');
+    if (liTitle) liTitle.textContent = t('listImageTitle', lang);
+    const li1 = this._el('#bulk-list-image-step-1');
+    const li2 = this._el('#bulk-list-image-step-2');
+    const li3 = this._el('#bulk-list-image-step-3');
+    if (li1) li1.textContent = t('listImageStep1', lang);
+    if (li2) li2.textContent = t('listImageStep2', lang);
+    if (li3) li3.textContent = t('listImageStep3', lang);
+    const lis1 = this._el('#bulk-list-image-short-1');
+    const lis2 = this._el('#bulk-list-image-short-2');
+    const lis3 = this._el('#bulk-list-image-short-3');
+    if (lis1) lis1.textContent = t('listImageShort1', lang);
+    if (lis2) lis2.textContent = t('listImageShort2', lang);
+    if (lis3) lis3.textContent = t('listImageShort3', lang);
+    const liNoAi = this._el('#bulk-list-image-noai');
+    if (liNoAi) liNoAi.textContent = t('listImageNoAiNote', lang);
+    const liRapid = this._el('#btn-list-image-rapid');
+    if (liRapid) liRapid.textContent = t('btnNoAiRapid', lang);
+    const liCrop = this._el('#btn-list-image-crop');
+    if (liCrop) liCrop.textContent = t('btnNoAiCrop', lang);
+    const liAddOne = this._el('#btn-list-image-add-one');
+    if (liAddOne) liAddOne.textContent = t('btnEmptyAdd', lang);
+    const liCopy = this._el('#btn-list-image-copy-prompt');
+    if (liCopy) liCopy.textContent = t('btnListImageCopyPrompt', lang);
+    const liCard = this._el('#bulk-list-image-card');
+    if (liCard) liCard.hidden = this.bulk.activeTab !== 'csv';
     this._el('#tab-bulk-crop').textContent = t('bulkTabCrop', lang);
     this._el('#tab-bulk-rapid').textContent = t('bulkTabRapid', lang);
     this._el('#tab-bulk-csv').textContent = t('bulkTabAi', lang);
@@ -2623,97 +2898,29 @@ export class HostUI {
     this._el('#bulk-panel-crop').hidden = this.bulk.activeTab !== 'crop';
     this._el('#bulk-panel-rapid').hidden = this.bulk.activeTab !== 'rapid';
     this._el('#bulk-panel-csv').hidden = this.bulk.activeTab !== 'csv';
-
-    const isZipMode = this.bulk.aiMode === 'zip';
-    const btnAiText = this._el('#btn-ai-mode-text');
-    const btnAiZip = this._el('#btn-ai-mode-zip');
-    if (btnAiText) {
-      btnAiText.textContent = t('aiModeText', lang);
-      btnAiText.classList.toggle('is-active', !isZipMode);
-    }
-    if (btnAiZip) {
-      btnAiZip.textContent = t('aiModeZip', lang);
-      btnAiZip.classList.toggle('is-active', isZipMode);
-    }
-    const btnCopyCsv = this._el('#btn-copy-ai-prompt');
-    const btnCopyCrop = this._el('#btn-copy-ai-crop-prompt');
-    const imgBarWrap = this._el('#bulk-img-bar-wrap');
-    if (btnCopyCsv) btnCopyCsv.hidden = isZipMode;
-    if (btnCopyCrop) btnCopyCrop.hidden = !isZipMode;
-    if (imgBarWrap) imgBarWrap.hidden = !isZipMode;
+    // No "other methods" fold: the AI screen is this screen, and crop /
+    // rapid are reached from the no-AI direct buttons. The tab row only
+    // appears inside crop / rapid so the user can switch back.
+    const tabsWrap = this._el('#bulk-tabs-wrap');
+    if (tabsWrap) tabsWrap.hidden = this.bulk.activeTab === 'csv';
+    const pasteLbl = this._el('#lbl-bulk-paste-ai');
+    if (pasteLbl) pasteLbl.textContent = t('bulkPasteAiLabel', lang);
 
     this._renderCropPanel();
 
     const lblAdv = this._el('#lbl-bulk-ai-adv');
     if (lblAdv) lblAdv.textContent = t('bulkAdvOptionsLabel', lang);
     const hasCsvValid = (this.bulk.csvParsed || []).some((r) => r.ok);
-    const hasRawInput = Boolean((this._el('#input-bulk-csv')?.value || '').trim()) || (this.bulk.images || []).length > 0;
-    const aiStep = hasCsvValid ? 4 : (this.bulk.aiReturnedFromExt || hasRawInput) ? 3 : this.bulk.aiPromptCopied ? 2 : 1;
-    const aiS1 = this._el('#ai-step-ind-1');
-    const aiS2 = this._el('#ai-step-ind-2');
-    const aiS3 = this._el('#ai-step-ind-3');
-    const aiS4 = this._el('#ai-step-ind-4');
-    if (aiS1) {
-      aiS1.textContent = t('aiStep1Pill', lang);
-      aiS1.classList.toggle('is-active', aiStep === 1);
-      aiS1.classList.toggle('is-done', aiStep > 1);
-    }
-    if (aiS2) {
-      aiS2.textContent = t('aiStepExtPill', lang);
-      aiS2.classList.toggle('is-active', aiStep === 2);
-      aiS2.classList.toggle('is-done', aiStep > 2);
-    }
-    if (aiS3) {
-      aiS3.textContent = t('aiStep2Pill', lang);
-      aiS3.classList.toggle('is-active', aiStep === 3);
-      aiS3.classList.toggle('is-done', aiStep > 3);
-    }
-    if (aiS4) {
-      aiS4.textContent = t('aiStep3Pill', lang);
-      aiS4.classList.toggle('is-active', aiStep === 4);
-    }
+    const pasteNext = Boolean(this.bulk.aiPromptCopied && !hasCsvValid);
+    this._el('#input-bulk-csv')?.classList.toggle('is-paste-next', pasteNext);
+    this._el('#lbl-bulk-paste-ai')?.classList.toggle('is-next', pasteNext);
     const nextBanner = this._el('#bulk-ai-next-banner');
     if (nextBanner) {
       const showNext = Boolean(this.bulk.aiPromptCopied && !hasCsvValid);
       nextBanner.hidden = !showNext;
       if (showNext) {
-        nextBanner.textContent = t(isZipMode ? 'bulkAiCopiedNextZip' : 'bulkAiCopiedNextText', lang);
+        nextBanner.textContent = t('bulkAiCopiedNextText', lang);
       }
-    }
-    const copyBtn1 = this._el('#btn-copy-ai-prompt');
-    const copyBtn2 = this._el('#btn-copy-ai-crop-prompt');
-    [copyBtn1, copyBtn2].forEach((b) => {
-      if (!b) return;
-      b.classList.toggle('btn-primary', aiStep === 1);
-      b.classList.toggle('btn-secondary', aiStep !== 1);
-    });
-    const pickBtnAi = this._el('#btn-bulk-pick-images');
-    if (pickBtnAi) {
-      pickBtnAi.classList.toggle('btn-primary', aiStep === 2 || aiStep === 3);
-      pickBtnAi.classList.toggle('btn-secondary', aiStep !== 2 && aiStep !== 3);
-    }
-    const imgBarEl = this._el('#bulk-img-bar-wrap');
-    if (imgBarEl) imgBarEl.classList.toggle('is-next-step', aiStep === 2 || aiStep === 3);
-
-    this._el('#bulk-csv-steps-title').textContent = t('bulkCsvStepsTitle', lang);
-    this._el('#bulk-csv-step-1').textContent = t('bulkCsvStep1', lang);
-    this._el('#bulk-csv-step-2').textContent = t('bulkCsvStep2', lang);
-    this._el('#bulk-csv-step-3').textContent = t(isZipMode ? 'bulkCsvStep3Zip' : 'bulkCsvStep3', lang);
-    this._el('#btn-copy-ai-prompt').textContent = t('btnCopyPromptEn', lang);
-    const cropPromptBtn = this._el('#btn-copy-ai-crop-prompt');
-    if (cropPromptBtn) cropPromptBtn.textContent = t('btnCopyCropPrompt', lang);
-    const pickImgBtn = this._el('#btn-bulk-pick-images');
-    if (pickImgBtn) pickImgBtn.textContent = t('btnBulkPickImages', lang);
-    const clrImgBtn = this._el('#btn-bulk-clear-images');
-    if (clrImgBtn) {
-      clrImgBtn.textContent = t('btnClearCustomImage', lang);
-      clrImgBtn.hidden = this.bulk.images.length === 0;
-    }
-    const statusImgEl = this._el('#bulk-images-status');
-    if (statusImgEl) {
-      statusImgEl.textContent = this.bulk.images.length
-        ? t('bulkImagesLoadedCount', lang, { count: this.bulk.images.length })
-        : '';
     }
     const lblBulkDedup = this._el('#lbl-bulk-dedup-img');
     if (lblBulkDedup) lblBulkDedup.textContent = t('labelDedupSimilarImages', lang);
@@ -2755,7 +2962,6 @@ export class HostUI {
     warnEl.hidden = this.bulk.importMode !== 'replace';
 
     this._el('#input-bulk-csv').placeholder = t('bulkCsvPlaceholderEn', lang);
-    this._el('#btn-preview-csv').textContent = t('btnPreviewCsv', lang);
     const btnPasteCsv = this._el('#btn-paste-bulk-csv');
     if (btnPasteCsv) btnPasteCsv.textContent = t('btnPasteBulkCsv', lang);
     const btnClearCsv = this._el('#btn-clear-bulk-csv');
@@ -2767,6 +2973,8 @@ export class HostUI {
     this._el('#btn-rapid-target-want').classList.toggle('is-active', this.bulk.rapidTarget === 'want');
     this._el('#btn-rapid-target-offer').classList.toggle('is-active', this.bulk.rapidTarget === 'offer');
     this._el('#input-rapid-search').placeholder = t('searchPlaceholder', lang);
+    const rapidShinyLbl = this._el('#rapid-shiny-label');
+    if (rapidShinyLbl) rapidShinyLbl.textContent = t('attrShiny', lang);
     this._el('#btn-clear-queue').textContent = t('btnClearQueue', lang);
 
     this._renderRapidGrid();
@@ -3097,8 +3305,22 @@ export class HostUI {
     const isReplace = this.bulk.importMode === 'replace';
     const parseSeq = ++this.bulk.roParseSeq;
 
-    const cleaned = rawText.replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '');
-    const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    // Accept the whole AI reply as pasted: keep only the CSV rows and
+    // ignore surrounding explanation text / code fences.
+    const lines = extractAiCsvLines(rawText);
+    this._bulkCsvDirty = false;
+    // Rows without the Type column are dropped by extraction; count them
+    // so the preview can explain instead of silently showing nothing.
+    const extractedSet = new Set(lines);
+    let noTypeCount = 0;
+    for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || extractedSet.has(line) || /^```/.test(line) || /^~~~/.test(line)) continue;
+      const cols = splitBulkCsvLine(line.replace(/^[\s>\-*•]+/, '').replace(/^\d+[.)]\s*/, ''));
+      if (cols.length < 2) continue;
+      if (this.pokedex.resolveByNameOrDex(cols[0]) && !this.pokedex.resolveByNameOrDex(cols[1])) noTypeCount++;
+    }
+    this.bulk._noTypeCount = noTypeCount;
 
     // Ensure RO Catalog manifest is available for metadata normalization even when image display is OFF
     const state = this.store.getState();
@@ -3163,10 +3385,10 @@ export class HostUI {
       }
 
       const firstNorm = normalizeQuery(cols[0]);
-      if (['区分', 'type', '種別'].includes(firstNorm)) continue;
+      if (BULK_CSV_HEADER_TOKENS.has(firstNorm)) continue;
 
-      const isExplicitWant = ['lf', 'want', '欲しい', '求'].includes(firstNorm);
-      const isExplicitOffer = ['ft', 'offer', '出せる', '譲', '出'].includes(firstNorm);
+      const isExplicitWant = BULK_CSV_WANT_TOKENS.has(firstNorm);
+      const isExplicitOffer = BULK_CSV_OFFER_TOKENS.has(firstNorm);
       const csvType = isExplicitWant ? 'want' : isExplicitOffer ? 'offer' : (this.bulk.defaultType || 'offer');
       const targetType = override === 'auto' ? csvType : override;
 
@@ -3266,7 +3488,7 @@ export class HostUI {
         matchedImgCount++;
       }
 
-      // RO Shared Catalog matching (only for slots not already supplied by local image/ZIP)
+      // RO Shared Catalog matching (only for slots not already supplied by a local image)
       const roMatch = roManifest
         ? matchCatalogForCsvRow(roManifest, {
             dex: entry.dex,
@@ -3607,7 +3829,11 @@ export class HostUI {
     const meta = this.bulk._lastSummaryMeta || {};
     if (!parsed.length) {
       const prev = this._el('#bulk-csv-preview');
-      if (prev) prev.innerHTML = '';
+      if (prev) {
+        prev.innerHTML = (this.bulk._noTypeCount || 0) > 0
+          ? `<p class="field-help" role="alert">⚠️ ${escapeHtml(t('bulkNoTypeRowsNote', lang))}</p>`
+          : '';
+      }
       const imp = this._el('#btn-import-csv');
       if (imp) imp.hidden = true;
       return;
@@ -3683,6 +3909,9 @@ export class HostUI {
       <div class="mono-badge" style="margin-bottom:8px;display:inline-block;">
         ${escapeHtml(t('bulkPreviewSummaryV2', lang, { ok: okList.length, dup: meta.dupCount || 0, myth: meta.mythCount || 0, err: meta.errCount || 0 }))}${meta.matchedImgCount > 0 ? ` · 🖼️ ${meta.matchedImgCount}/${okList.length}${meta.mergedImgCount > 0 ? ` (→${meta.matchedImgCount - meta.mergedImgCount})` : ''}` : ''}${meta.matchedBgCount > 0 ? ` · 🏞️ ${meta.matchedBgCount}` : ''}${meta.roMatchedCount > 0 ? ` · ☁️ ${meta.roMatchedCount}` : ''}${meta.roAmbiguousCount > 0 ? ` · ⚠️ ${meta.roAmbiguousCount}` : ''}
       </div>
+      ${(this.bulk._noTypeCount || 0) > 0 ? `<p class="field-help" role="alert" style="margin:0 0 8px;">⚠️ ${escapeHtml(t('bulkNoTypeRowsNote', lang))}</p>` : ''}
+      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('csvCandidateOptional', lang))}</p>
+      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('aiAccuracyNote', lang))}</p>
       ${unmatchedBtnHtml}
       ${csvCatalogBarHtml}
       <div class="csv-preview-list">
@@ -3909,18 +4138,8 @@ export class HostUI {
       const importBtn = this._el('#btn-import-csv');
     importBtn.hidden = okList.length === 0;
     importBtn.textContent = t('btnImportRows', lang, { count: okList.length });
-    const hasRawNow = Boolean((this._el('#input-bulk-csv')?.value || '').trim()) || (this.bulk.images || []).length > 0;
-    const aiStepNow = okList.length > 0 ? 4 : (this.bulk.aiReturnedFromExt || hasRawNow) ? 3 : this.bulk.aiPromptCopied ? 2 : 1;
-    this._el('#ai-step-ind-1')?.classList.toggle('is-active', aiStepNow === 1);
-    this._el('#ai-step-ind-1')?.classList.toggle('is-done', aiStepNow > 1);
-    this._el('#ai-step-ind-2')?.classList.toggle('is-active', aiStepNow === 2);
-    this._el('#ai-step-ind-2')?.classList.toggle('is-done', aiStepNow > 2);
-    this._el('#ai-step-ind-3')?.classList.toggle('is-active', aiStepNow === 3);
-    this._el('#ai-step-ind-3')?.classList.toggle('is-done', aiStepNow > 3);
-    this._el('#ai-step-ind-4')?.classList.toggle('is-active', aiStepNow === 4);
     const nb = this._el('#bulk-ai-next-banner');
     if (nb) nb.hidden = !(this.bulk.aiPromptCopied && okList.length === 0);
-    this._el('#bulk-img-bar-wrap')?.classList.toggle('is-next-step', aiStepNow === 2 || aiStepNow === 3);
   }
   _renderRapidGrid() {
     const lang = this.lang;
@@ -4076,6 +4295,21 @@ export class HostUI {
     });
 
     this._el('#host-shell').addEventListener('click', (e) => {
+      const emptyAdd = e.target.closest('[data-empty-add]');
+      if (emptyAdd) {
+        this.openAddModal(emptyAdd.dataset.emptyAdd);
+        return;
+      }
+      const emptyBulk = e.target.closest('[data-empty-bulk]');
+      if (emptyBulk) {
+        this.openBulkModal(emptyBulk.dataset.emptyBulk);
+        return;
+      }
+      const emptyRapid = e.target.closest('[data-empty-rapid]');
+      if (emptyRapid) {
+        this.openBulkModal(emptyRapid.dataset.emptyRapid, 'rapid');
+        return;
+      }
       const filterChip = e.target.closest('[data-filter-tag]');
       if (filterChip) {
         const type = filterChip.dataset.filterType;
@@ -4098,6 +4332,21 @@ export class HostUI {
     });
 
     // Add/Edit Modal Events
+    this._el('#btn-open-single-ai-zip')?.addEventListener('click', () => this._openSingleAiZipModal());
+    this._el('#btn-close-single-ai-zip')?.addEventListener('click', () => {
+      this._el('#modal-single-ai-zip').hidden = true;
+      this.syncModalLock();
+    });
+    this._el('#btn-single-ai-zip-copy')?.addEventListener('click', () => this._copySingleAiPrompt());
+    this._el('#btn-single-ai-zip-pick')?.addEventListener('click', () => {
+      const inp = this._el('#input-single-ai-zip');
+      if (inp) { inp.value = ''; inp.click(); }
+    });
+    this._el('#input-single-ai-zip')?.addEventListener('change', (e) => {
+      const f = (e.target.files || [])[0];
+      if (f) this._handleSingleAiZipFile(f);
+    });
+    this._el('#btn-single-ai-zip-register')?.addEventListener('click', () => this._registerSingleAiZip());
     this._el('#btn-close-add').addEventListener('click', () => {
       this._resetPickerAutoScrollState({ costume: false, bg: false });
       this._el('#modal-add').hidden = true;
@@ -4424,6 +4673,15 @@ export class HostUI {
       this._el('#modal-bulk').hidden = true;
       this.syncModalLock();
     });
+    this._el('#btn-next-step-approach')?.addEventListener('click', () => {
+      this._el('#btn-approach')?.click();
+    });
+    this._el('#btn-list-image-rapid')?.addEventListener('click', () => this._openBulkTab('rapid'));
+    this._el('#btn-list-image-crop')?.addEventListener('click', () => this._openBulkTab('crop'));
+    this._el('#btn-list-image-add-one')?.addEventListener('click', () => {
+      this._el('#modal-bulk').hidden = true;
+      this.openAddModal(this.bulk.defaultType === 'offer' ? 'offer' : 'want');
+    });
     this._el('#btn-next-step-print')?.addEventListener('click', () => {
       this._el('#btn-print-offer')?.click();
     });
@@ -4439,12 +4697,6 @@ export class HostUI {
       const g = this._el('#bulk-mini-guide');
       if (g) g.hidden = !g.hidden;
     });
-    this._el('#btn-bulk-bg-clear')?.addEventListener('click', () => {
-      this.bulk.selectedBgImageId = '';
-      this.bulk.selectedRoBgItem = null;
-      this._renderBulkModal();
-    });
-
     this._el('#btn-close-bulk-guide')?.addEventListener('click', () => {
       const g = this._el('#bulk-mini-guide');
       if (g) g.hidden = true;
@@ -4470,21 +4722,6 @@ export class HostUI {
       resetAiCopyBanner();
       this._renderBulkModal();
     });
-    this._el('#btn-ai-mode-text')?.addEventListener('click', () => {
-      if (this.bulk.aiMode !== 'text') {
-        this.bulk.aiMode = 'text';
-        resetAiCopyBanner();
-      }
-      this._renderBulkModal();
-    });
-    this._el('#btn-ai-mode-zip')?.addEventListener('click', () => {
-      if (this.bulk.aiMode !== 'zip') {
-        this.bulk.aiMode = 'zip';
-        resetAiCopyBanner();
-      }
-      this._renderBulkModal();
-    });
-
     this._el('#btn-crop-target-offer')?.addEventListener('click', () => {
       this.bulk.cropTarget = 'offer';
       this._renderCropPanel();
@@ -4658,7 +4895,6 @@ export class HostUI {
     });
     this._el('#btn-crop-register')?.addEventListener('click', async () => {
       if (!this.bulk.cropItems.length) return;
-      const roBgBatch = await this._prepareBulkRoBgPayload();
       const repsByGroup = new Map();
       const entries = this.bulk.cropItems.map((it) => {
         const names = this.pokedex.getNames(it.dex);
@@ -4683,14 +4919,13 @@ export class HostUI {
             form: it.form,
             formLabel: '',
             shiny: Boolean(it.shiny),
-            bg: roBgBatch.bgKind || 'none',
+            bg: 'none',
             gmax: false,
             move: false,
             qty: 1,
             note: it.note || '',
             customImageId: cimgId,
-            bgImageId: roBgBatch.roFields ? '' : (this.bulk.selectedBgImageId || ''),
-            ...(roBgBatch.roFields || {})
+            bgImageId: ''
           }
         };
       });
@@ -4719,124 +4954,75 @@ export class HostUI {
     this._el('#btn-bulk-override-want')?.addEventListener('click', () => setBulkOverride('want'));
     this._el('#btn-bulk-override-offer')?.addEventListener('click', () => setBulkOverride('offer'));
 
-    this._el('#btn-copy-ai-prompt').addEventListener('click', async () => {
-      const prompt = this._appendRoCatalogHintToPrompt(getAiCsvPrompt(this.lang));
-      try {
-        await navigator.clipboard.writeText(prompt);
-        this.bulk.aiPromptCopied = true;
-        this._renderBulkModal();
-        this.showToast(t('toastPromptCopied', this.lang));
-      } catch {
-        window.prompt('Copy:', prompt);
-      }
-    });
-
-    this._el('#btn-copy-ai-crop-prompt')?.addEventListener('click', async () => {
-      const prompt = this._appendRoCatalogHintToPrompt(getAiCropCsvPrompt(this.lang));
-      try {
-        await navigator.clipboard.writeText(prompt);
-        this.bulk.aiPromptCopied = true;
-        this._renderBulkModal();
-        this.showToast(t('toastPromptCopied', this.lang));
-      } catch {
-        window.prompt('Copy:', prompt);
-      }
-    });
-
-    this._el('#btn-bulk-pick-images')?.addEventListener('click', () => {
-      const inp = this._el('#input-bulk-images');
-      if (inp) {
-        inp.value = '';
-        inp.click();
-      }
-    });
-
+    this._el('#btn-list-image-copy-prompt')?.addEventListener('click', () => this._copyAiCsvPrompt());
+    // Image supplement for catalog-unmatched costume/background rows only.
     this._el('#input-bulk-images')?.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
       const loaded = [];
-      let extractedCsv = '';
       for (const f of files) {
-        if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
-          try {
-            const { images: entries, csvText } = await extractAssetsFromZip(f);
-            if (csvText && !extractedCsv) extractedCsv = csvText;
-            for (const ent of entries) {
-              try {
-                const isBgName = /^bg(?:[_\-]|$)/i.test(ent.name || '');
-                const dataUrl = isBgName ? await compressBgImageFile(ent.blob, 360) : await compressCustomImageFile(ent.blob, 256);
-                const meta = parseImageMeta(ent.name, dataUrl);
-                meta.fp = await computeDataUrlFingerprint(dataUrl);
-                loaded.push(meta);
-              } catch {}
-            }
-          } catch (err) {
-            console.error('[PokéTrade] ZIP extract error:', err);
-          }
-        } else if (/\.(csv|txt)$/i.test(f.name)) {
-          try {
-            const txt = (await f.text()).replace(/^\uFEFF/, '').trim();
-            if (txt) extractedCsv = txt;
-          } catch {}
-        } else if (f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name)) {
-          try {
-            const isBgName = /^bg(?:[_\-]|$)/i.test(f.name || '');
-            const dataUrl = isBgName ? await compressBgImageFile(f, 360) : await compressCustomImageFile(f, 256);
-            const meta = parseImageMeta(f.name, dataUrl);
-            meta.fp = await computeDataUrlFingerprint(dataUrl);
-            loaded.push(meta);
-          } catch {}
-        }
+        if (!(f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name))) continue;
+        try {
+          const isBgName = /^bg(?:[_\-]|$)/i.test(f.name || '');
+          const dataUrl = isBgName ? await compressBgImageFile(f, 360) : await compressCustomImageFile(f, 256);
+          const meta = parseImageMeta(f.name, dataUrl);
+          meta.fp = await computeDataUrlFingerprint(dataUrl);
+          loaded.push(meta);
+        } catch {}
       }
       loaded.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
       this.bulk.images = loaded;
-      const csvInput = this._el('#input-bulk-csv');
-      if (extractedCsv && csvInput) {
-        csvInput.value = extractedCsv;
-        this.bulk.mismatchDismissed = false;
-      }
-      this._renderBulkModal();
-      if (csvInput && csvInput.value.trim()) {
-        this._parseAndPreviewCsv();
-      }
-      if (extractedCsv) {
-        this.showToast(t('toastBulkAssetsLoaded', this.lang, { count: loaded.length }));
-      } else if (loaded.length) {
-        this.showToast(t('toastBulkImagesLoaded', this.lang, { count: loaded.length }));
-      }
-      setTimeout(() => {
-        const impBtn = this._el('#btn-import-csv');
-        const prevBtn = this._el('#btn-preview-csv');
-        const target = (impBtn && !impBtn.hidden) ? impBtn : (prevBtn && !prevBtn.hidden ? prevBtn : null);
-        if (target) {
-          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        } else {
-          const sheet = this._el('#modal-bulk .modal-sheet');
-          if (sheet) sheet.scrollTo({ top: sheet.scrollHeight, behavior: 'smooth' });
-        }
-      }, 80);
-    });
-
-    this._el('#btn-bulk-clear-images')?.addEventListener('click', () => {
-      this.bulk.images = [];
       this._renderBulkModal();
       if (this._el('#input-bulk-csv').value.trim()) {
         this._parseAndPreviewCsv();
+      }
+      if (loaded.length) {
+        this.showToast(t('toastBulkImagesLoaded', this.lang, { count: loaded.length }));
       }
     });
 
     this._el('#input-bulk-csv')?.addEventListener('input', () => {
+      this._bulkCsvDirty = true;
       this.bulk.mismatchDismissed = false;
-      if (this._el('#input-bulk-csv').value.trim()) {
+      const val = this._el('#input-bulk-csv').value;
+      if (val.trim()) {
         this.bulk.aiReturnedFromExt = true;
       }
       this._renderBulkModal();
+      // Typing/pasting goes straight to preview without an extra tap;
+      // clearing the field clears the preview too.
+      clearTimeout(this._bulkCsvAutoTimer);
+      if (val.trim()) {
+        this._bulkCsvAutoTimer = setTimeout(() => {
+          if (this._el('#input-bulk-csv')?.value.trim()) this._parseAndPreviewCsv();
+        }, 700);
+      } else {
+        this.bulk.roParseSeq = (this.bulk.roParseSeq || 0) + 1;
+        this.bulk.csvParsed = [];
+        this.bulk._lastSummaryMeta = null;
+        this.bulk._noTypeCount = 0;
+        this.bulk.roSelections = {};
+        this.bulk.roBrowseRow = null;
+        this._renderBulkRoBrowsePortal();
+        this._renderCsvPreviewHtml();
+      }
+    });
+    this._el('#input-bulk-csv')?.addEventListener('paste', () => {
+      setTimeout(async () => {
+        if (!this._el('#input-bulk-csv')?.value.trim()) return;
+        await this._parseAndPreviewCsv();
+        // Pasting the AI answer jumps to the preview top so the imported
+        // list is visible; typing/editing and target changes do not scroll.
+        this._el('#bulk-csv-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 50);
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && this.bulk.aiPromptCopied && !this.bulk.aiReturnedFromExt) {
         const bulkModal = this._el('#modal-bulk');
         if (bulkModal && !bulkModal.hidden && this.bulk.activeTab === 'csv') {
           this.bulk.aiReturnedFromExt = true;
+          // Returning from the AI app: highlight only, no scroll/focus,
+          // so the user lands back where they left the screen.
           this._renderBulkModal();
         }
       }
@@ -4857,10 +5043,8 @@ export class HostUI {
         ta.blur();
         this.bulk.mismatchDismissed = false;
         this.showToast(t('toastCsvPasted', this.lang));
-        this._parseAndPreviewCsv();
-        setTimeout(() => {
-          this._el('#bulk-csv-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 80);
+        await this._parseAndPreviewCsv();
+        this._el('#bulk-csv-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       } catch {
         // Fallback: scroll textarea to top of modal and focus
@@ -4876,6 +5060,8 @@ export class HostUI {
       this.bulk.roParseSeq = (this.bulk.roParseSeq || 0) + 1;
       this.bulk.csvParsed = [];
       this.bulk._lastSummaryMeta = null;
+      this.bulk._noTypeCount = 0;
+      this._bulkCsvDirty = false;
       this.bulk.mismatchDismissed = false;
       this.bulk.roSelections = {};
       this.bulk.roBrowseRow = null;
@@ -4890,24 +5076,18 @@ export class HostUI {
       }, 260);
     });
 
-    this._el('#btn-preview-csv').addEventListener('click', () => {
-      this._el('#input-bulk-csv')?.blur();
-      this.bulk.mismatchDismissed = false;
-      this._parseAndPreviewCsv();
-      setTimeout(() => {
-        this._el('#bulk-csv-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
-      const impBtn = this._el('#btn-import-csv');
-      if (impBtn && !impBtn.hidden) {
-        setTimeout(() => impBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
-      }
-    });
     this._el('#btn-import-csv').addEventListener('click', async () => {
         const importBtnEl = this._el('#btn-import-csv');
         if (this._importingCsv) return;
         this._importingCsv = true;
         if (importBtnEl) importBtnEl.disabled = true;
         try {
+      // Re-parse the latest input so edits inside the debounce window
+      // are what actually gets imported.
+      if (this._bulkCsvDirty) {
+        clearTimeout(this._bulkCsvAutoTimer);
+        await this._parseAndPreviewCsv();
+      }
       const valid = this.bulk.csvParsed.filter((r) => r.ok);
         
       if (!valid.length) return;
@@ -4940,8 +5120,8 @@ export class HostUI {
           const k = resolveItemAssetKeys(d._roCostumeItem, d.shiny);
           if (k.stdKey && !stdJobs.has(k.stdKey)) stdJobs.set(k.stdKey, k.v);
         }
-        if (!d._bulkBgImageDataUrl && (d._roBgItem || this.bulk.selectedRoBgItem)) {
-          const k = resolveItemAssetKeys(d._roBgItem || this.bulk.selectedRoBgItem, false);
+        if (!d._bulkBgImageDataUrl && d._roBgItem) {
+          const k = resolveItemAssetKeys(d._roBgItem, false);
           if (k.stdKey && !stdJobs.has(k.stdKey)) stdJobs.set(k.stdKey, k.v);
         }
       }
@@ -5010,17 +5190,6 @@ export class HostUI {
             if (k.stdKey && stdResultMap.get(k.stdKey) === false) {
               cleanData.roBgPendingStd = true;
             }
-          } else if (this.bulk.selectedRoBgItem) {
-            const bItem = this.bulk.selectedRoBgItem;
-            const k = resolveItemAssetKeys(bItem, false);
-            cleanData.roBgId = bItem.id;
-            cleanData.roBgThumbKey = k.thumbKey;
-            cleanData.roBgStdKey = k.stdKey;
-            cleanData.roBgVer = k.v;
-            if (cleanData.bg === 'none') cleanData.bg = bItem.bgKind === 'special' ? 'special' : 'location';
-            if (k.stdKey && stdResultMap.get(k.stdKey) === false) cleanData.roBgPendingStd = true;
-          } else if (this.bulk.selectedBgImageId) {
-            cleanData.bgImageId = this.bulk.selectedBgImageId;
           }
           delete cleanData._bulkBgImageDataUrl;
           delete cleanData._bulkBgImageName;
@@ -5047,14 +5216,18 @@ export class HostUI {
         }
       });
 
-    this._el('#btn-rapid-target-want').addEventListener('click', () => {
-      this.bulk.rapidTarget = 'want';
+    const setRapidTarget = (target) => {
+      if (this.bulk.rapidTarget !== target && this.bulk.rapidQueue.length) {
+        this.showToast(t('rapidSwitchWarn', this.lang, {
+          count: this.bulk.rapidQueue.length,
+          target: t(target === 'want' ? 'tabWant' : 'tabOffer', this.lang)
+        }), { duration: 4600 });
+      }
+      this.bulk.rapidTarget = target;
       this._renderBulkModal();
-    });
-    this._el('#btn-rapid-target-offer').addEventListener('click', () => {
-      this.bulk.rapidTarget = 'offer';
-      this._renderBulkModal();
-    });
+    };
+    this._el('#btn-rapid-target-want').addEventListener('click', () => setRapidTarget('want'));
+    this._el('#btn-rapid-target-offer').addEventListener('click', () => setRapidTarget('offer'));
     this._el('#input-rapid-search').addEventListener('input', () => this._renderRapidGrid());
     this._el('#chk-rapid-shiny').addEventListener('change', () => this._renderRapidGrid());
 
@@ -5112,7 +5285,6 @@ export class HostUI {
 
     this._el('#btn-commit-queue').addEventListener('click', async () => {
       if (!this.bulk.rapidQueue.length) return;
-      const roBgBatch = await this._prepareBulkRoBgPayload();
       const entries = this.bulk.rapidQueue.map((q) => ({
         type: this.bulk.rapidTarget,
         data: {
@@ -5120,10 +5292,9 @@ export class HostUI {
           name: q.name,
           form: 'normal',
           shiny: q.shiny,
-          bg: roBgBatch.bgKind || 'none',
+          bg: 'none',
           qty: 1,
-          bgImageId: roBgBatch.roFields ? '' : (this.bulk.selectedBgImageId || ''),
-          ...(roBgBatch.roFields || {})
+          bgImageId: ''
         }
       }));
       const res = this.store.addItemsBatch(entries, { mode: 'append' });

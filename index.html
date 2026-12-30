@@ -44,11 +44,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@500;700;900&family=Noto+Sans+KR:wght@500;700&family=Noto+Sans+SC:wght@500;700&family=Noto+Sans+TC:wght@500;700&family=Noto+Sans+Thai:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="./css/design.css?v=1.8.13">
+  <link rel="stylesheet" href="./css/design.css?v=1.9.0">
   <script>
     (function () {
       window.__ptBootOk = false;
-      var RECOVER_KEY = 'poketrade_boot_recover_v1813';
+      var RECOVER_KEY = 'poketrade_boot_recover_v190';
       function tryAutoRecover() {
         if (window.__ptBootOk) return;
         try {
@@ -113,7 +113,8 @@
         <div id="host-next-step-banner" class="next-step-banner" hidden>
           <span id="next-step-banner-text" class="next-step-text"></span>
           <div class="next-step-actions">
-            <button id="btn-next-step-print" class="btn btn-primary btn-xs" type="button"></button>
+            <button id="btn-next-step-approach" class="btn btn-primary btn-xs" type="button"></button>
+            <button id="btn-next-step-print" class="btn btn-secondary btn-xs" type="button"></button>
             <button id="btn-next-step-catalog" class="btn btn-secondary btn-xs" type="button"></button>
             <button id="btn-next-step-dismiss" class="btn btn-icon btn-xs" type="button" aria-label="Dismiss">✕</button>
           </div>
@@ -510,6 +511,7 @@
             <article class="panel-card">
               <h2 class="section-title" data-i18n="settingsHelpTitle"></h2>
               <p class="field-help" data-i18n="settingsHelpDesc"></p>
+              <button id="btn-open-tutorial-settings" class="btn btn-primary btn-sm btn-block" type="button" data-i18n="btnReplayTutorial" style="margin-bottom:8px;"></button>
               <button id="btn-open-help-settings" class="btn btn-secondary btn-sm btn-block" type="button" data-i18n="btnOpenHelpFromSettings"></button>
             </article>
 
@@ -667,6 +669,7 @@
         <div id="guest-footer-nick-row" class="guest-footer-nick-row" hidden>
           <input id="input-guest-footer-nick" class="text-input guest-footer-nick-input" type="text" maxlength="20" autocomplete="off">
         </div>
+        <p id="guest-cta-note" class="guest-cta-note"></p>
         <div class="guest-footer-actions">
           <button id="btn-guest-phrases" class="btn btn-secondary btn-sm guest-phrases-btn" type="button" aria-label="Phrases">💬</button>
           <button id="btn-generate-return-qr" class="btn btn-primary btn-block req-board-cta" type="button"></button>
@@ -1283,20 +1286,6 @@
             <button id="bg-location" class="chip" type="button"></button>
             <button id="bg-special" class="chip" type="button"></button>
           </div>
-          <div id="add-bg-img-controls-wrap" hidden>
-            <div class="custom-img-row">
-              <img id="add-bg-img-preview" class="custom-img-thumb custom-bg-thumb is-zoomable" src="" alt="" hidden decoding="async">
-              <input id="input-add-bg-img" type="file" accept="image/*" hidden>
-              <button id="btn-pick-bg-img" class="btn btn-secondary btn-sm" type="button"></button>
-              <button id="btn-clear-bg-img" class="btn btn-secondary btn-sm" type="button" hidden></button>
-            </div>
-            <p id="add-bg-img-keyword" class="img-keyword-active" hidden></p>
-            <p id="lbl-bg-img-hint" class="field-help" style="margin:4px 0 0;"></p>
-            <div id="add-bg-img-library" class="custom-img-lib" hidden>
-              <span id="lbl-reuse-bg-img" class="custom-img-lib-label"></span>
-              <div id="add-bg-img-lib-grid" class="custom-img-lib-grid"></div>
-            </div>
-          </div>
           <div id="add-ro-bg-library" class="custom-img-lib is-ro-lib ro-bg-picker-card" hidden>
             <span id="lbl-ro-bg-lib" class="custom-img-lib-label"></span>
             <input id="input-add-ro-bg-search" class="text-input ro-costume-mini-search" type="search" autocomplete="off" hidden>
@@ -1318,6 +1307,26 @@
           <input id="input-add-note" class="text-input" type="text" maxlength="24" autocomplete="off">
         </div>
 
+        <details id="add-advanced" class="single-ai-box">
+          <summary id="lbl-advanced-title"></summary>
+          <div class="field-group" style="margin-top:8px;">
+            <button id="btn-open-single-ai-zip" class="btn btn-secondary btn-sm" type="button"></button>
+          </div>
+          <div id="add-bg-img-controls-wrap" hidden>
+            <span class="field-label" id="lbl-bg-img-field"></span>
+            <div class="custom-img-row">
+              <img id="add-bg-img-preview" class="custom-img-thumb custom-bg-thumb is-zoomable" src="" alt="" hidden decoding="async">
+              <input id="input-add-bg-img" type="file" accept="image/*" hidden>
+              <button id="btn-pick-bg-img" class="btn btn-secondary btn-sm" type="button"></button>
+              <button id="btn-clear-bg-img" class="btn btn-secondary btn-sm" type="button" hidden></button>
+            </div>
+            <p id="add-bg-img-keyword" class="img-keyword-active" hidden></p>
+            <p id="lbl-bg-img-hint" class="field-help" style="margin:4px 0 0;"></p>
+            <div id="add-bg-img-library" class="custom-img-lib" hidden>
+              <span id="lbl-reuse-bg-img" class="custom-img-lib-label"></span>
+              <div id="add-bg-img-lib-grid" class="custom-img-lib-grid"></div>
+            </div>
+          </div>
         <div class="field-group">
           <span class="field-label" id="lbl-custom-img"></span>
           <div class="custom-img-row">
@@ -1334,8 +1343,7 @@
           </div>
 
         </div>
-
-
+        </details>
 
         <div class="btn-row" style="margin-top:12px;margin-bottom:0;">
           <button id="btn-delete-item" class="btn btn-danger-outline" type="button" hidden></button>
@@ -1344,7 +1352,26 @@
       </div>
     </div>
 
-    <!-- ==================== MODAL: BULK ADD (CSV + RAPID TAP) ==================== -->
+    <!-- ==================== MODAL: SINGLE AI ZIP IMPORT ==================== -->
+    <div id="modal-single-ai-zip" class="modal-backdrop is-top-layer" data-close-backdrop hidden>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 class="modal-title" id="single-ai-zip-title"></h2>
+          <button id="btn-close-single-ai-zip" class="btn btn-icon" type="button" aria-label="Close">✕</button>
+        </div>
+        <p id="single-ai-zip-hint" class="field-help"></p>
+        <p id="single-ai-zip-accuracy" class="field-help"></p>
+        <div class="btn-row" style="margin:8px 0;">
+          <button id="btn-single-ai-zip-copy" class="btn btn-secondary btn-sm" type="button"></button>
+          <button id="btn-single-ai-zip-pick" class="btn btn-secondary btn-sm" type="button"></button>
+        </div>
+        <input id="input-single-ai-zip" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+        <div id="single-ai-zip-summary" class="field-help" hidden></div>
+        <button id="btn-single-ai-zip-register" class="btn btn-primary btn-block" type="button" hidden></button>
+      </div>
+    </div>
+
+    <!-- ==================== MODAL: BULK ADD (LIST IMAGE + CROP + RAPID TAP) ==================== -->
     <div id="modal-bulk" class="modal-backdrop" data-close-backdrop hidden>
       <div class="modal-sheet">
         <div class="modal-header">
@@ -1367,18 +1394,33 @@
           </ol>
         </div>
 
-        <div id="bulk-bg-apply-bar" class="bulk-bg-apply-bar" hidden>
-          <div class="bulk-bg-apply-head">
-            <span id="lbl-bulk-bg-apply" class="custom-img-lib-label"></span>
-            <button id="btn-bulk-bg-clear" class="btn btn-xs btn-secondary" type="button" hidden></button>
-          </div>
-          <div id="bulk-bg-lib-grid" class="custom-img-lib-grid"></div>
-        </div>
 
-        <div class="segmented-tabs segmented-tabs-3">
-          <button id="tab-bulk-crop" class="seg-tab is-active" type="button"></button>
-          <button id="tab-bulk-rapid" class="seg-tab" type="button"></button>
-          <button id="tab-bulk-csv" class="seg-tab" type="button"></button>
+        <div id="bulk-list-image-card" class="bulk-list-image-card">
+          <div class="bulk-list-image-head">
+            <strong id="bulk-list-image-title"></strong>
+            <button id="btn-help-bulk" class="btn-help-link" type="button" data-help-jump="sec2#list-image-detail"></button>
+          </div>
+          <div class="list-image-flow" aria-hidden="true">
+            <div class="list-image-flow-step"><span class="list-image-flow-icon">📷</span><span id="bulk-list-image-short-1"></span></div>
+            <span class="list-image-flow-arrow">→</span>
+            <div class="list-image-flow-step"><span class="list-image-flow-icon">🤖</span><span id="bulk-list-image-short-2"></span></div>
+            <span class="list-image-flow-arrow">→</span>
+            <div class="list-image-flow-step"><span class="list-image-flow-icon">📋</span><span id="bulk-list-image-short-3"></span></div>
+          </div>
+          <ol class="bulk-mini-steps list-image-detail">
+            <li id="bulk-list-image-step-1"></li>
+            <li id="bulk-list-image-step-2"></li>
+            <li id="bulk-list-image-step-3"></li>
+          </ol>
+          <div class="list-image-noai">
+            <span id="bulk-list-image-noai"></span>
+            <button id="btn-list-image-rapid" class="btn btn-secondary btn-xs" type="button"></button>
+            <button id="btn-list-image-crop" class="btn btn-secondary btn-xs" type="button"></button>
+            <button id="btn-list-image-add-one" class="btn btn-secondary btn-xs" type="button"></button>
+          </div>
+          <div class="bulk-list-image-actions">
+            <button id="btn-list-image-copy-prompt" class="btn btn-primary btn-sm" type="button"></button>
+          </div>
         </div>
 
         <div id="bulk-panel-crop">
@@ -1462,50 +1504,16 @@
         </div>
 
         <div id="bulk-panel-csv" hidden>
-          <div class="bulk-stepper bulk-stepper-4" id="ai-stepper" aria-label="Steps">
-            <span class="bulk-step-pill is-active" id="ai-step-ind-1"></span>
-            <span class="bulk-step-arrow" aria-hidden="true">→</span>
-            <span class="bulk-step-pill is-external" id="ai-step-ind-2"></span>
-            <span class="bulk-step-arrow" aria-hidden="true">→</span>
-            <span class="bulk-step-pill" id="ai-step-ind-3"></span>
-            <span class="bulk-step-arrow" aria-hidden="true">→</span>
-            <span class="bulk-step-pill" id="ai-step-ind-4"></span>
-          </div>
-
-          <div class="segmented-tabs" style="margin-bottom:8px;">
-            <button id="btn-ai-mode-text" class="seg-tab is-active" type="button"></button>
-            <button id="btn-ai-mode-zip" class="seg-tab" type="button"></button>
-          </div>
-
-          <div class="steps-box">
-            <div class="steps-box-head">
-              <strong id="bulk-csv-steps-title"></strong>
-              <button id="btn-help-bulk" class="btn-help-link" type="button" data-help-jump="sec2#bulk-spec"></button>
-            </div>
-            <p id="bulk-csv-step-1"></p>
-            <p id="bulk-csv-step-2"></p>
-            <p id="bulk-csv-step-3"></p>
-          </div>
-
-          <div class="bulk-prompt-row" id="bulk-ai-step1-box">
-            <button id="btn-copy-ai-prompt" class="btn btn-primary btn-sm btn-block" type="button"></button>
-            <button id="btn-copy-ai-crop-prompt" class="btn btn-primary btn-sm btn-block" type="button" hidden></button>
-          </div>
           <div id="bulk-ai-next-banner" class="bulk-ai-next-banner" role="status" hidden></div>
 
-          <div id="bulk-img-bar-wrap" class="bulk-img-bar" hidden>
-            <input id="input-bulk-images" type="file" accept=".zip,application/zip,.csv,.txt,image/*" multiple hidden>
-            <button id="btn-bulk-pick-images" class="btn btn-secondary btn-sm" type="button"></button>
-            <button id="btn-bulk-clear-images" class="btn btn-danger-outline btn-sm" type="button" hidden></button>
-            <span id="bulk-images-status" class="bulk-img-status"></span>
-          </div>
+          <input id="input-bulk-images" type="file" accept="image/*" multiple hidden>
 
+          <div class="field-label bulk-paste-label" id="lbl-bulk-paste-ai"></div>
           <div class="bulk-csv-toolbar">
             <button id="btn-paste-bulk-csv" class="btn btn-primary btn-sm" type="button"></button>
             <button id="btn-clear-bulk-csv" class="btn btn-secondary btn-sm" type="button"></button>
           </div>
           <textarea id="input-bulk-csv" class="csv-textarea"></textarea>
-          <button id="btn-preview-csv" class="btn btn-secondary btn-sm btn-block" type="button" style="margin-bottom:10px;"></button>
 
           <div class="field-group">
             <span class="field-label" id="lbl-bulk-override"></span>
@@ -1545,7 +1553,7 @@
           <div class="search-input-row" style="margin-bottom:8px;">
             <input id="input-rapid-search" class="text-input" type="search" autocomplete="off">
             <label class="chip is-shiny">
-              <input id="chk-rapid-shiny" type="checkbox"> ✨
+              <input id="chk-rapid-shiny" type="checkbox"> <span id="rapid-shiny-label">✨</span>
             </label>
           </div>
           <div id="rapid-region-chips" class="filter-chips-scroll region-chips-bar"></div>
@@ -1555,6 +1563,12 @@
             <button id="btn-clear-queue" class="btn btn-secondary" type="button"></button>
             <button id="btn-commit-queue" class="btn btn-primary" type="button" disabled></button>
           </div>
+        </div>
+
+        <div id="bulk-tabs-wrap" class="segmented-tabs segmented-tabs-3" hidden>
+          <button id="tab-bulk-crop" class="seg-tab" type="button"></button>
+          <button id="tab-bulk-rapid" class="seg-tab" type="button"></button>
+          <button id="tab-bulk-csv" class="seg-tab is-active" type="button"></button>
         </div>
       </div>
     </div>
@@ -2594,6 +2608,12 @@
     });
     $('#btn-guest-tutorial').addEventListener('click', () => {
       helpUI.openGuestHelp(guestUI.lang, { isPreview: guestUI.isPreview || guestUI.canReturnToHost });
+    });
+    $('#btn-open-tutorial-settings')?.addEventListener('click', () => {
+      helpUI.openHostHelp({
+        lang: store.getState().prefs.hostLang,
+        tab: 'tutorial'
+      });
     });
     $('#btn-open-help-settings').addEventListener('click', () => {
       helpUI.openHostHelp({
@@ -4988,7 +5008,10 @@
         setTimeout(() => {
           requestsUI.checkHostInbox({ silentIfEmpty: false, bypassThrottle: true });
         }, 250);
-      } else if (!store.getState().meta.tutorialSeen) {
+      } else if (
+        !store.getState().meta.tutorialSeen &&
+        (store.getState().wants?.length || 0) + (store.getState().offers?.length || 0) === 0
+      ) {
         helpUI.openHostHelp({ lang: store.getState().prefs.hostLang, tab: 'tutorial' });
       }
     }
