@@ -1,6 +1,6 @@
 {
-  "version": "v1.9.0",
-  "semver": "1.9.0",
+  "version": "v1.9.1",
+  "semver": "1.9.1",
   "buildDate": "2026-12-31",
   "env": "prod"
 }

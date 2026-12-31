@@ -2879,12 +2879,14 @@ export class HostUI {
     if (lis3) lis3.textContent = t('listImageShort3', lang);
     const liNoAi = this._el('#bulk-list-image-noai');
     if (liNoAi) liNoAi.textContent = t('listImageNoAiNote', lang);
+    const liNoAiJump = this._el('#btn-list-image-noai-jump');
+    if (liNoAiJump) liNoAiJump.textContent = t('listImageNoAiLink', lang);
     const liRapid = this._el('#btn-list-image-rapid');
     if (liRapid) liRapid.textContent = t('btnNoAiRapid', lang);
     const liCrop = this._el('#btn-list-image-crop');
     if (liCrop) liCrop.textContent = t('btnNoAiCrop', lang);
     const liAddOne = this._el('#btn-list-image-add-one');
-    if (liAddOne) liAddOne.textContent = t('btnEmptyAdd', lang);
+    if (liAddOne) liAddOne.textContent = t('btnNoAiAddOne', lang);
     const liCopy = this._el('#btn-list-image-copy-prompt');
     if (liCopy) liCopy.textContent = t('btnListImageCopyPrompt', lang);
     const liCard = this._el('#bulk-list-image-card');
@@ -3911,6 +3913,7 @@ export class HostUI {
       </div>
       ${(this.bulk._noTypeCount || 0) > 0 ? `<p class="field-help" role="alert" style="margin:0 0 8px;">⚠️ ${escapeHtml(t('bulkNoTypeRowsNote', lang))}</p>` : ''}
       <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('csvCandidateOptional', lang))}</p>
+      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('csvCandidateBenefit', lang))}</p>
       <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('aiAccuracyNote', lang))}</p>
       ${unmatchedBtnHtml}
       ${csvCatalogBarHtml}
@@ -4675,6 +4678,17 @@ export class HostUI {
     });
     this._el('#btn-next-step-approach')?.addEventListener('click', () => {
       this._el('#btn-approach')?.click();
+    });
+    this._el('#btn-list-image-noai-jump')?.addEventListener('click', () => {
+      const box = this._el('#bulk-list-image-noai-box');
+      if (!box) return;
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      box.classList.remove('is-flash');
+      // Restart the flash animation on repeated taps.
+      void box.offsetWidth;
+      box.classList.add('is-flash');
+      clearTimeout(this._noAiFlashTimer);
+      this._noAiFlashTimer = setTimeout(() => box.classList.remove('is-flash'), 2600);
     });
     this._el('#btn-list-image-rapid')?.addEventListener('click', () => this._openBulkTab('rapid'));
     this._el('#btn-list-image-crop')?.addEventListener('click', () => this._openBulkTab('crop'));

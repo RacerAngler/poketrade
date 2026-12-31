@@ -667,11 +667,13 @@ function formatExpiryDateIso(expiresAtMs, { includeTime = false } = {}) {
 }
 
 export class ExportUI {
-  constructor({ store, pokedex, showToast, syncModalLock }) {
+  constructor({ store, pokedex, showToast, syncModalLock, onGoMediaSettings }) {
     this.store = store;
     this.pokedex = pokedex;
     this.showToast = showToast;
     this.syncModalLock = syncModalLock || (() => {});
+    this.onGoMediaSettings = onGoMediaSettings || null;
+    this.qrNoQrAcknowledged = false;
 
     this.noteStorageKey = window.location.pathname.toLowerCase().includes('-proto')
       ? 'poketrade_proto_export_note_v1'
@@ -703,6 +705,7 @@ export class ExportUI {
     this.compactLabelMode = false;
     this.imageCache = new Map();
     this.lastResult = null;
+    this.resultSaved = false;
 
     this._bindEvents();
   }
@@ -761,8 +764,14 @@ export class ExportUI {
     return totalCount >= 32 ? 'landscape' : 'portrait';
   }
 
-  _clearLastResult() {
+  _clearLastResult(notifyChanged = false) {
+    const hadUnsaved = Boolean(this.lastResult && !this.resultSaved);
     this.lastResult = null;
+    this.resultSaved = false;
+    if (notifyChanged && hadUnsaved) {
+      const hLang = this.store.getState().prefs.hostLang || 'ja';
+      this.showToast(t('exportResultCleared', hLang), { duration: 4200 });
+    }
     const box = this._el('#export-ready-box');
     if (box) box.hidden = true;
     const warnEl = this._el('#export-ready-warn');
@@ -802,8 +811,11 @@ export class ExportUI {
   }
 
   open() {
+    this.qrNoQrAcknowledged = false;
     this.opts.includeBoardInbox = true;
     this._clearLastResult();
+    const details = this._el('#export-details');
+    if (details) details.open = false;
     this._syncDefaultLangs(false);
     this._ensureThaiNamesIfNeeded();
     this._renderModal();
@@ -813,6 +825,10 @@ export class ExportUI {
 
   close() {
     if (this.isExporting) return;
+    if (this.lastResult && !this.resultSaved) {
+      const hLang = this.store.getState().prefs.hostLang || 'ja';
+      if (!window.confirm(t('exportCloseConfirm', hLang))) return;
+    }
     this._clearLastResult();
     this._el('#modal-export-pdf').hidden = true;
     this.syncModalLock();
@@ -1447,6 +1463,18 @@ export class ExportUI {
     const total = wants.length + offers.length;
 
     this._el('#export-modal-title').textContent = t('exportModalTitle', hLang);
+    const introEl = this._el('#export-intro');
+    if (introEl) introEl.textContent = t('exportIntro', hLang);
+    const detailsSummary = this._el('#export-details-summary');
+    if (detailsSummary) detailsSummary.textContent = t('exportDetailsSummary', hLang);
+    const usageTip = this._el('#export-usage-tip');
+    if (usageTip) usageTip.textContent = t('exportUsageTip', hLang);
+    const helpLbl = this._el('#lbl-export-help');
+    if (helpLbl) helpLbl.textContent = t('btnHelpMore', hLang);
+    const closeLbl = this._el('#lbl-export-close');
+    if (closeLbl) closeLbl.textContent = t('btnClose', hLang);
+    const ttlNote = this._el('#export-qr-ttl-note');
+    if (ttlNote) ttlNote.textContent = t('exportQrTtlNote', hLang);
     const paperLbl = this._el('#lbl-export-paper');
     if (paperLbl) paperLbl.textContent = t('exportPaperLabel', hLang);
     this._el('#lbl-export-orient').textContent = t('exportOrientLabel', hLang);
@@ -1565,6 +1593,20 @@ export class ExportUI {
       qrKvNote.hidden = !qrBlockedNoKv;
       if (qrBlockedNoKv) {
         qrKvNote.textContent = t('exportQrNeedKvNote', hLang, { total: qrStats.total, max: qrStats.max });
+      }
+    }
+    if (!qrBlockedNoKv) this.qrNoQrAcknowledged = false;
+    const qrBlockedBox = this._el('#export-qr-blocked-box');
+    if (qrBlockedBox) {
+      const showChoice = qrBlockedNoKv && !this.qrNoQrAcknowledged;
+      qrBlockedBox.hidden = !showChoice;
+      if (showChoice) {
+        const txt = this._el('#export-qr-blocked-text');
+        if (txt) txt.textContent = t('exportQrBlockedChoice', hLang, { total: qrStats.total, max: qrStats.max });
+        const btnWithout = this._el('#btn-export-qr-without');
+        if (btnWithout) btnWithout.textContent = t('exportQrPrintWithoutBtn', hLang);
+        const btnSettings = this._el('#btn-export-qr-settings');
+        if (btnSettings) btnSettings.textContent = t('exportQrGoSettingsBtn', hLang);
       }
     }
     syncGroup('data-exp-qr-lang', this.opts.qrLangChoice || 'primary');
@@ -1714,6 +1756,27 @@ export class ExportUI {
       if (isTinyCard) {
         summaryEl.classList.add('is-warn');
         detail = `${detail} ${t('exportSummaryTinyWarn', hLang)}`;
+      }
+      if (this.opts.includeQr) {
+        const m = this._getLShapeMetrics({
+          paperSize: this.opts.paperSize,
+          orientation: this.opts.orientation,
+          totalCount: total,
+          includeQr: true,
+          freeText: this.opts.freeText
+        });
+        const qrCm = (m.qrImgSize / m.pageW) * (m.pdfPtW / 72) * 2.54;
+        detail = `${detail}\n${t('exportQrSizeNote', hLang, { cm: qrCm.toFixed(1) })}`;
+        if (this._getPaperSpec().key === 'b5') {
+          detail = `${detail}\n⚠️ ${t('exportB5QrWarn', hLang)}`;
+        }
+      }
+      if (qrStats.isOverMax) {
+        if (kvReady && this.opts.includeQr) {
+          detail = `${detail}\n${t('exportQrCloudReadyNote', hLang, { total: qrStats.total, max: qrStats.max })}`;
+        } else if (qrBlockedNoKv && this.qrNoQrAcknowledged) {
+          detail = `${detail}\n${t('exportQrWithoutNote', hLang)}`;
+        }
       }
       summaryEl.textContent = detail;
     }
@@ -3301,7 +3364,13 @@ export class ExportUI {
       info.textContent = `${result.filename} (${kb} KB)`;
     }
     if (btn) btn.textContent = t('exportReadyShareBtn', hLang);
-    if (box) box.hidden = false;
+    const notSaved = this._el('#export-ready-not-saved');
+    if (notSaved) notSaved.textContent = t('exportReadyNotSaved', hLang);
+    this.resultSaved = false;
+    if (box) {
+      box.hidden = false;
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
     if (warnEl) {
       if (warnings.length > 0) {
         warnEl.textContent = warnings.join('\n');
@@ -3310,6 +3379,14 @@ export class ExportUI {
         warnEl.hidden = true;
         warnEl.textContent = '';
       }
+    }
+  }
+
+  _markResultSaved(format, hLang) {
+    this.resultSaved = true;
+    const notSaved = this._el('#export-ready-not-saved');
+    if (notSaved) {
+      notSaved.textContent = t(format === 'png' ? 'exportSuccessPng' : 'exportSuccessPdf', hLang);
     }
   }
 
@@ -3359,6 +3436,9 @@ export class ExportUI {
       const exportWarnings = Array.isArray(qrMeta?.warnings) ? qrMeta.warnings.filter(Boolean) : [];
       this._showReadyBox({ blob, filename, mimeType, warnings: exportWarnings }, previewUrl, hLang);
       const outcome = await this._deliverFile(blob, filename, mimeType, { fromFreshTap: false });
+      if (outcome === 'shared' || outcome === 'downloaded') {
+        this._markResultSaved(format, hLang);
+      }
       if (exportWarnings.length > 0) {
         // Never clobber fallback warnings with a generic success toast
         this.showToast(exportWarnings.join(' / '), { duration: 6000 });
@@ -3436,7 +3516,7 @@ export class ExportUI {
         }
       }
       if (changed) {
-        this._clearLastResult();
+        this._clearLastResult(true);
         this._renderModal();
       }
     });
@@ -3452,7 +3532,7 @@ export class ExportUI {
       if (clamped !== this.opts.targetPages || this.opts.fitMode !== 'onepage') {
         this.opts.fitMode = 'onepage';
         this.opts.targetPages = clamped;
-        this._clearLastResult();
+        this._clearLastResult(true);
         this._renderModal();
       }
     });
@@ -3463,7 +3543,7 @@ export class ExportUI {
       if (clamped !== this.opts.targetPages || this.opts.fitMode !== 'onepage') {
         this.opts.fitMode = 'onepage';
         this.opts.targetPages = clamped;
-        this._clearLastResult();
+        this._clearLastResult(true);
       }
       this._renderModal();
     };
@@ -3478,7 +3558,7 @@ export class ExportUI {
       }
       this.opts.qrLangChoice = 'primary';
       this._ensureThaiNamesIfNeeded();
-      this._clearLastResult();
+      this._clearLastResult(true);
       this._renderModal();
     });
 
@@ -3487,28 +3567,45 @@ export class ExportUI {
       this.opts.subLang = nextSub === this.opts.primaryLang ? 'none' : nextSub;
       this.opts.qrLangChoice = 'primary';
       this._ensureThaiNamesIfNeeded();
-      this._clearLastResult();
+      this._clearLastResult(true);
       this._renderModal();
     });
 
     this._el('#input-export-title')?.addEventListener('input', (e) => {
       this.opts.customTitle = String(e.target.value || '').slice(0, 40);
       this._saveNote();
-      this._clearLastResult();
+      this._clearLastResult(true);
     });
 
     this._el('#input-export-freeword')?.addEventListener('input', (e) => {
       this.opts.freeText = String(e.target.value || '').slice(0, 80);
       this._saveNote();
-      this._clearLastResult();
+      this._clearLastResult(true);
     });
 
     this._el('#chk-export-qr-inbox')?.addEventListener('change', (e) => {
       this.opts.includeBoardInbox = Boolean(e.target.checked);
-      this._clearLastResult();
+      this._clearLastResult(true);
       this._renderModal();
     });
 
+    this._el('#btn-export-qr-without')?.addEventListener('click', () => {
+      this.opts.includeQr = false;
+      this.qrNoQrAcknowledged = true;
+      this._clearLastResult(true);
+      this._renderModal();
+    });
+    this._el('#btn-export-qr-settings')?.addEventListener('click', () => {
+      if (this.isExporting) return;
+      if (this.lastResult && !this.resultSaved) {
+        const hLang = this.store.getState().prefs.hostLang || 'ja';
+        if (!window.confirm(t('exportCloseConfirm', hLang))) return;
+      }
+      this._clearLastResult();
+      this._el('#modal-export-pdf').hidden = true;
+      this.syncModalLock();
+      if (this.onGoMediaSettings) this.onGoMediaSettings();
+    });
     this._el('#btn-run-export-pdf')?.addEventListener('click', () => this.runExport('pdf'));
     this._el('#btn-run-export-png')?.addEventListener('click', () => this.runExport('png'));
     const unownChk = this._el('#chk-export-unown-group');
@@ -3517,6 +3614,7 @@ export class ExportUI {
       unownChk.checked = Boolean(this.groupUnownLetters);
       unownChk.addEventListener('change', (e) => {
         this.groupUnownLetters = Boolean(e.target.checked);
+        this._clearLastResult(true);
         this._renderModal();
       });
     }
@@ -3526,6 +3624,7 @@ export class ExportUI {
       heroChk.checked = this.heroPokemonPop !== false;
       heroChk.addEventListener('change', (e) => {
         this.heroPokemonPop = Boolean(e.target.checked);
+        this._clearLastResult(true);
         this._renderModal();
       });
     }
@@ -3535,6 +3634,7 @@ export class ExportUI {
       compactChk.checked = Boolean(this.compactLabelMode);
       compactChk.addEventListener('change', (e) => {
         this.compactLabelMode = Boolean(e.target.checked);
+        this._clearLastResult(true);
         this._renderModal();
       });
     }
@@ -3544,6 +3644,9 @@ export class ExportUI {
       const hLang = this.store.getState().prefs.hostLang || 'ja';
       const { blob, filename, mimeType, warnings = [] } = this.lastResult;
       const outcome = await this._deliverFile(blob, filename, mimeType, { fromFreshTap: true });
+      if (outcome === 'shared' || outcome === 'downloaded') {
+        this._markResultSaved(mimeType === 'image/png' ? 'png' : 'pdf', hLang);
+      }
       if (outcome !== 'cancelled') {
         if (warnings.length > 0) {
           this.showToast(warnings.join(' / '), { duration: 6000 });

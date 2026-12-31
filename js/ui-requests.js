@@ -76,6 +76,7 @@ export class RequestsUI {
     this.syncModalLock = syncModalLock || (() => {});
 
     this.selectedGuestId = null;
+    this.newRequestGuestIds = new Set();
     this.activeSubTab = 'pending'; // 'pending' | 'completed' // null = Parent Guest List, string = Child Guest Detail
     this.lastApproachUrl = '';
     this.lastApproachToken = '';
@@ -876,6 +877,7 @@ export class RequestsUI {
           const up = this.store.upsertScannedGuest(decoded);
           if (up?.ok) {
             imported += 1;
+            if (up.guest?.guestId) this.newRequestGuestIds.add(String(up.guest.guestId));
             if (itemId && !seenSet.has(itemId)) {
               seenSet.add(itemId);
               seenList.push(itemId);
@@ -899,6 +901,8 @@ export class RequestsUI {
       }
       this.render();
       if (imported > 0) {
+        const newCard = this._el('#list-requests .guest-rank-card.is-new-request');
+        if (newCard && newCard.offsetParent !== null) newCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
         this.showToast(t('toastInboxImported', lang, { count: imported }));
       } else if (!silentIfEmpty) {
         this.showToast(t('toastInboxEmpty', lang));
@@ -1048,7 +1052,7 @@ export class RequestsUI {
             }
 
             return `
-              <button class="guest-rank-card is-pending-card ${isCatalog ? 'is-inperson-card' : ''} ${stats.mutualCount > 0 ? 'has-mutual' : ''}"
+              <button class="guest-rank-card is-pending-card ${isCatalog ? 'is-inperson-card' : ''} ${stats.mutualCount > 0 ? 'has-mutual' : ''} ${this.newRequestGuestIds.has(String(guest.guestId)) ? 'is-new-request' : ''}"
                       data-open-guest="${escapeHtml(guest.guestId)}" type="button">
                 <div class="guest-rank-top">
                   <div class="guest-rank-ident">
@@ -1056,6 +1060,7 @@ export class RequestsUI {
                     ${renderSourceBadge(guest.source || 'qr', lang)}
                     ${!isCatalog ? `<span class="guest-id-chip mono">${escapeHtml(guest.guestId)}</span>` : ''}
                     <span class="guest-rank-name">${escapeHtml(partnerTitle)}</span>
+                    ${this.newRequestGuestIds.has(String(guest.guestId)) ? `<span class="tag tag-new-request">🆕 ${escapeHtml(t('badgeNewRequest', lang))}</span>` : ''}
                     <span>${langFlag(guest.lang)}</span>
                   </div>
                   <span class="mono guest-time">${timeStr}</span>
@@ -1579,6 +1584,7 @@ export class RequestsUI {
 
       const openBtn = e.target.closest('[data-open-guest]');
       if (openBtn) {
+        this.newRequestGuestIds.delete(String(openBtn.dataset.openGuest));
         this.selectedGuestId = openBtn.dataset.openGuest;
         this.render();
         return;
