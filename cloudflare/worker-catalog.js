@@ -307,6 +307,16 @@ function bumpMemEpoch(kvMode = '') {
   }
 }
 
+function sanitizeDex(dex) {
+  if (!dex || typeof dex !== 'object' || !Array.isArray(dex.sheets)) return null;
+  const sheets = dex.sheets
+    .filter((sh) => sh && typeof sh === 'object' && ASSET_KEY_RE.test(String(sh.key || '')))
+    .slice(0, 12)
+    .map((sh) => ({ key: String(sh.key), kind: String(sh.kind || '').slice(0, 32) }));
+  if (!sheets.length) return null;
+  return { version: String(dex.version || ''), sheets };
+}
+
 function cloneManifestForCache(manifest) {
   const cleanPacks = {};
   if (manifest?.thumbPacks && typeof manifest.thumbPacks === 'object') {
@@ -322,13 +332,17 @@ function cloneManifestForCache(manifest) {
         : it))
     : [];
   const aliasesVersion = typeof manifest?.aliasesVersion === 'string' ? manifest.aliasesVersion.trim() : '';
+  // Reference dex sheets for AI image reading (Unown / Vivillon / costume Pikachu).
+  // Sheets are ordinary catalog assets; only validated entries pass through.
+  const cleanDex = sanitizeDex(manifest?.dex);
   return {
     schema: 1,
     version: String(manifest?.version || '0'),
     updatedAt: String(manifest?.updatedAt || ''),
     ...(aliasesVersion ? { aliasesVersion } : {}),
     items: clonedItems,
-    ...(Object.keys(cleanPacks).length > 0 ? { thumbPacks: cleanPacks } : {})
+    ...(Object.keys(cleanPacks).length > 0 ? { thumbPacks: cleanPacks } : {}),
+    ...(cleanDex ? { dex: cleanDex } : {})
   };
 }
 
@@ -1154,7 +1168,8 @@ async function loadManifestWithStatus(kv, { kvMode = 'DEFAULT', useCache = false
           updatedAt: String(parsed.updatedAt || ''),
           aliasesVersion: typeof parsed.aliasesVersion === 'string' ? parsed.aliasesVersion.trim() : '',
           items: parsed.items,
-          thumbPacks: sanitizeThumbPacksMap(parsed.thumbPacks)
+          thumbPacks: sanitizeThumbPacksMap(parsed.thumbPacks),
+          ...(sanitizeDex(parsed.dex) ? { dex: sanitizeDex(parsed.dex) } : {})
         };
       }
     } catch (err) {
@@ -1178,16 +1193,26 @@ async function loadManifest(kv, opts = {}) {
   return manifest;
 }
 
-async function saveManifest(kv, items, { kvMode = 'DEFAULT', thumbPacks = null, aliasesVersion = '' } = {}) {
+async function saveManifest(kv, items, { kvMode = 'DEFAULT', thumbPacks = null, aliasesVersion = '', dex = undefined } = {}) {
   const cleanPacks = sanitizeThumbPacksMap(thumbPacks);
   const cleanAliasesVer = typeof aliasesVersion === 'string' ? aliasesVersion.trim() : '';
+  // Preserve the AI reference dex unless the caller explicitly replaces/clears it,
+  // so ordinary catalog saves never erase it.
+  let cleanDex = dex === undefined ? null : sanitizeDex(dex);
+  if (dex === undefined) {
+    try {
+      const raw = await kv.get(CATALOG_MANIFEST_KEY);
+      if (raw) cleanDex = sanitizeDex(JSON.parse(raw)?.dex);
+    } catch { cleanDex = null; }
+  }
   const manifest = {
     schema: 1,
     version: buildManifestVersion(),
     updatedAt: new Date().toISOString(),
     ...(cleanAliasesVer ? { aliasesVersion: cleanAliasesVer } : {}),
     items,
-    ...(Object.keys(cleanPacks).length > 0 ? { thumbPacks: cleanPacks } : {})
+    ...(Object.keys(cleanPacks).length > 0 ? { thumbPacks: cleanPacks } : {}),
+    ...(cleanDex ? { dex: cleanDex } : {})
   };
   await kv.put(CATALOG_MANIFEST_KEY, JSON.stringify(manifest));
   bumpMemEpoch(kvMode);
@@ -2954,6 +2979,8 @@ export default {
             manifestItemCount: manifest.items.length
           }, 409, { 'Cache-Control': 'no-store' });
         }
+        // AI reference dex sheets are live assets too; never treat them as orphans.
+        for (const sh of sanitizeDex(manifest.dex)?.sheets || []) liveAssetKeys.add(sh.key);
         const orphanCandidates = Array.from(
           new Set(rawKeys.map((k) => String(k || '').trim()).filter((k) => ASSET_KEY_RE.test(k) && !liveAssetKeys.has(k)))
         );
@@ -3616,6 +3643,72 @@ function findDuplicateCostumeByDexLabel(items, dex, label, excludeId = '') {
     return Number(x.dex) === Number(dex) && normalizeCostumeLabelKey(x.label) === normLabel;
   });
 }
+
+
+      // POST /catalog/admin/dex : Save AI reference dex sheets (assets first, manifest last).
+      // Body: { version, sheets: [{ kind, dataUrl }] }  kind: unown|vivillon|pikachu-1..3
+      // On any sheet write failure the manifest is left untouched and written
+      // sheets are rolled back, so the live dex never points at missing assets.
+      if (request.method === 'POST' && parts[2] === 'dex' && !parts[3]) {
+        const rawText = await request.text();
+        if (new TextEncoder().encode(rawText).length > 12_000_000) {
+          return jsonResp({ error: 'Payload too large' }, 413);
+        }
+        let body;
+        try { body = JSON.parse(rawText); } catch { return jsonResp({ error: 'Invalid JSON' }, 400); }
+        const rawSheets = Array.isArray(body.sheets) ? body.sheets : [];
+        if (!rawSheets.length || rawSheets.length > 12) {
+          return jsonResp({ error: 'sheets must contain 1..12 entries' }, 400);
+        }
+        const KIND_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
+        for (const sh of rawSheets) {
+          if (!sh || !KIND_RE.test(String(sh.kind || '')) || !isValidDataUrl(sh.dataUrl)) {
+            return jsonResp({ error: 'Each sheet needs a valid kind and image dataUrl' }, 400);
+          }
+        }
+        const manifest = await loadManifest(kv, { kvMode, useCache: false });
+        if (!manifest.items.length) {
+          return jsonResp({ error: 'Manifest is empty; refusing to update dex' }, 409);
+        }
+        const version = String(body.version || '').trim().slice(0, 64) || buildManifestVersion();
+        const written = [];
+        const sheets = [];
+        try {
+          for (const sh of rawSheets) {
+            const kind = String(sh.kind);
+            const slug = `dex_${kind.replace(/-/g, '_')}`;
+            const key = `cat_c_${slug}_${randomAlnum(10)}_s`;
+            if (!ASSET_KEY_RE.test(key)) throw new Error('generated key invalid');
+            await kv.put(key, JSON.stringify({ v: 1, dataUrl: sh.dataUrl }));
+            written.push(key);
+            sheets.push({ key, kind });
+          }
+        } catch (err) {
+          const cleanRes = await deleteAssetKeysTracked(kv, written, { kvMode, maxDeletes: 12 });
+          return jsonResp({
+            error: `Failed to write dex sheet (${String(err?.message || 'kv_put_failed')}); manifest unchanged`,
+            code: 'dex_write_failed',
+            ...(cleanRes.remainingKeys.length ? { remainingOrphanAssetKeys: cleanRes.remainingKeys } : {})
+          }, 500, { 'Cache-Control': 'no-store' });
+        }
+        let saved;
+        try {
+          saved = await saveManifest(kv, manifest.items, {
+            kvMode,
+            thumbPacks: manifest.thumbPacks,
+            aliasesVersion: manifest.aliasesVersion,
+            dex: { version, sheets }
+          });
+        } catch (err) {
+          const cleanRes = await deleteAssetKeysTracked(kv, written, { kvMode, maxDeletes: 12 });
+          return jsonResp({
+            error: `Failed to save manifest (${String(err?.message || 'kv_put_failed')}); dex unchanged`,
+            code: 'dex_manifest_failed',
+            ...(cleanRes.remainingKeys.length ? { remainingOrphanAssetKeys: cleanRes.remainingKeys } : {})
+          }, 500, { 'Cache-Control': 'no-store' });
+        }
+        return jsonResp({ ok: true, dex: saved.dex, manifestVersion: saved.version }, 200, { 'Cache-Control': 'no-store' });
+      }
 
       // POST /catalog/admin/upsert : Create or update one catalog item (thumb + std)
       if (request.method === 'POST' && parts[2] === 'upsert') {
