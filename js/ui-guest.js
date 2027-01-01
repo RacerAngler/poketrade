@@ -21,8 +21,10 @@ import {
   renderQrToCanvas
 } from './qr.js';
 import { fetchMediaBundle, applyMediaBundleToPayload, submitToHostInbox, decodeBoardRef, fetchCloudBoard } from './media-sync.js';
+import { fetchServerShare, submitServerShareInbox, isValidShareId } from './server-sync.js';
 import { fetchAndApplyCatalogRefToPayload, applyCatalogBgLabelsOnlyToPayload } from './catalog-sync.js';
 import { setGuestRoDisplayOverride } from './store.js';
+import { shouldUseSilhouette } from './display-images.js';
 import {
   BASE_FORMS,
   escapeHtml,
@@ -60,6 +62,7 @@ export class GuestUI {
     this.activeHostKey = '';
     this.activeToken = '';
     this.activeInboxRef = '';
+    this.activeShareId = '';
     this.activeCatalogRef = '';
     this.activeMediaRef = '';
     this.guestImagesLoaded = false;
@@ -166,6 +169,7 @@ export class GuestUI {
       nickname: this.hostPayload.nickname || '',
       token: this.activeToken || '',
       inboxRef: this.activeInboxRef || '',
+      shareId: this.activeShareId || '',
       catalogRef: this.activeCatalogRef || '',
       mediaRef: this.activeMediaRef || '',
       guestImagesLoaded: Boolean(this.guestImagesLoaded),
@@ -190,6 +194,7 @@ export class GuestUI {
     this.activeHostKey = entry.key;
     this.activeToken = entry.token || '';
     this.activeInboxRef = entry.inboxRef || '';
+    this.activeShareId = entry.shareId || '';
     this.activeCatalogRef = entry.catalogRef || '';
     this.activeMediaRef = entry.mediaRef || '';
     this.guestImagesLoaded = Boolean(entry.guestImagesLoaded);
@@ -283,6 +288,21 @@ export class GuestUI {
     if (!gNick && hNick) {
       this.store.setGuestNickname(hNick);
     }
+  }
+
+  // Host and guest screens share one image display setting on this
+  // device (proto.21): a guest list follows prefs.pokemonImagesOptIn
+  // / roCatalogEnabled as-is. When the catalog is already on, the
+  // deferred costume/background images load automatically, once per
+  // list; a failure leaves the load bar as the retry button.
+  _maybeAutoLoadGuestImages() {
+    if (!this.hostPayload || this.guestImagesLoading || this.guestImagesLoaded) return;
+    if (!this._hasDeferredGuestImages()) return;
+    if (this.store.getState().prefs?.roCatalogEnabled !== true) return;
+    const key = `${this.activeToken}|${this.activeCatalogRef}|${this.activeMediaRef}`;
+    if (this._guestAutoLoadAttemptKey === key) return;
+    this._guestAutoLoadAttemptKey = key;
+    Promise.resolve().then(() => this._loadGuestImagesOnDemand({ auto: true }));
   }
 
   openSavedSession({ lang, canReturnToHost = true } = {}) {
@@ -390,6 +410,41 @@ export class GuestUI {
     });
   }
 
+  // Server share QR (?s=<shareId>, proto.15): fetch the frozen snapshot
+  // without login, then run the usual guest flow. The share id doubles
+  // as the inbox address for the "send to host" submission.
+  async loadFromShareId(shareId, { lang, isPreview = false, canReturnToHost = false, showMatchPopup = false, mediaRef = '', catalogRef = '' } = {}) {
+    const effectiveLang = lang || this.store.getState().prefs.partnerLang || 'en';
+    const retry = () => this.loadFromShareId(shareId, { lang, isPreview, canReturnToHost, showMatchPopup, mediaRef, catalogRef });
+    if (!isValidShareId(shareId)) {
+      this._showBoardLoadError('fetch', effectiveLang, retry);
+      return false;
+    }
+    this.showToast(t('toastCloudBoardLoading', effectiveLang));
+    const res = await fetchServerShare(shareId);
+    if (!res.ok || !res.payload) {
+      this._showBoardLoadError(res.reason === 'expired' || res.reason === 'not_found' ? 'expired' : 'fetch', effectiveLang, retry);
+      return false;
+    }
+    this._hideBoardLoadError();
+    return this.loadFromToken(res.payload, {
+      lang: effectiveLang,
+      isPreview,
+      canReturnToHost,
+      showMatchPopup,
+      mediaRef,
+      catalogRef: res.catalogRef || catalogRef,
+      shareId,
+      mediaBundle: res.mediaBundle || null
+    });
+  }
+
+  // Inbox target key for sent-state tracking: server share or KV inbox.
+  _inboxTargetKey() {
+    if (this.activeShareId) return `share:${this.activeShareId}`;
+    return this.activeInboxRef || '';
+  }
+
   openCatalogMode({ partnerLang = null, primarySide = 'guest', resetPicks = true, existingGuestId = null } = {}) {
     const state = this.store.getState();
     const activeOffers = (state.offers || [])
@@ -404,6 +459,7 @@ export class GuestUI {
     this.isPreview = false;
     this.canReturnToHost = true;
     this.activeInboxRef = '';
+    this.activeShareId = '';
     this.activeCatalogRef = '';
     this.activeMediaRef = '';
     this.guestImagesLoaded = false;
@@ -468,10 +524,11 @@ export class GuestUI {
     }
   }
 
-  async loadFromToken(token, { lang, isPreview = false, canReturnToHost = false, showMatchPopup = false, mediaRef = '', catalogRef = '', inboxRef = '' } = {}) {
+  async loadFromToken(token, { lang, isPreview = false, canReturnToHost = false, showMatchPopup = false, mediaRef = '', catalogRef = '', inboxRef = '', shareId = '', mediaBundle = null } = {}) {
     this.isCatalogMode = false;
     this.catalogReuseGuestId = null;
     this.activeInboxRef = String(inboxRef || '');
+    this.activeShareId = String(shareId || '');
     this.lang = lang || this.store.getState().prefs.partnerLang || 'en';
     this._ensureThaiNamesForLang(this.lang);
     this.activeTab = 'host-offers';
@@ -494,6 +551,10 @@ export class GuestUI {
 
     try {
       const payload = await decodeHostPayload(token);
+      // proto.19: host custom/background images embedded in the server
+      // share. Inline images follow silhouette mode (store resolvers),
+      // so they stay hidden while the shared image setting is off.
+      if (mediaBundle) applyMediaBundleToPayload(payload, mediaBundle);
       this.hostPayload = payload;
       this.activeToken = token;
       this.activeCatalogRef = String(catalogRef || '');
@@ -589,20 +650,33 @@ export class GuestUI {
   _renderGuestImageLoadBar(lang) {
     const bar = this._el('#guest-ro-load-bar');
     if (!bar) return;
-    const catalogOn = this.store.getState().prefs?.roCatalogEnabled === true;
-    const show = Boolean(this._hasDeferredGuestImages() && !this.guestImagesLoaded && !catalogOn);
-    bar.hidden = !show;
-    if (!show) {
-      // Catalog already on: load deferred images without showing the bar.
-      if (catalogOn && this._hasDeferredGuestImages() && !this.guestImagesLoaded && !this.guestImagesLoading) {
-        const attemptKey = `${this.activeToken}|${this.activeCatalogRef}|${this.activeMediaRef}`;
-        if (this._guestAutoLoadAttemptKey !== attemptKey) {
-          this._guestAutoLoadAttemptKey = attemptKey;
-          queueMicrotask(() => this._loadGuestImagesOnDemand({ auto: true }));
-        }
+    // Silhouette mode (proto.18): show the bar as the one-tap switch
+    // to Pokémon + costume/background images. Hiding it left pure
+    // guests (opened from a QR, no access to host Settings) with no
+    // way to ever see images. Shown whenever a guest list is loaded,
+    // even without a catalog/media ref (sprites alone still switch).
+    if (shouldUseSilhouette()) {
+      if (!this.hostPayload) { bar.hidden = true; return; }
+      bar.hidden = false;
+      const lblEl = this._el('#guest-ro-load-label');
+      const noteEl = this._el('#guest-ro-load-note');
+      const btnEl = this._el('#btn-guest-load-images');
+      if (lblEl) lblEl.textContent = '';
+      if (noteEl) noteEl.textContent = '';
+      if (btnEl) {
+        btnEl.disabled = Boolean(this.guestImagesLoading);
+        btnEl.textContent = t(this.guestImagesLoading ? 'catalogLoadLoading' : 'btnPreviewShowImages', lang);
       }
       return;
     }
+    // Images are on (shared host/guest setting) but deferred
+    // costume/background images are not loaded yet: if the catalog
+    // setting is on they auto-load; until then / after a failure the
+    // bar stays as the load/retry button.
+    this._maybeAutoLoadGuestImages();
+    const show = Boolean(this._hasDeferredGuestImages() && !this.guestImagesLoaded);
+    bar.hidden = !show;
+    if (!show) return;
     const lblEl = this._el('#guest-ro-load-label');
     const noteEl = this._el('#guest-ro-load-note');
     const btnEl = this._el('#btn-guest-load-images');
@@ -612,6 +686,25 @@ export class GuestUI {
       btnEl.disabled = Boolean(this.guestImagesLoading);
       btnEl.textContent = t(this.guestImagesLoading ? 'catalogLoadLoading' : 'catalogLoadBtn', lang);
     }
+  }
+
+  // One explicit press on the guest screen (proto.18, restored in
+  // proto.21): turn the shared Pokémon-image setting on, then load
+  // costume/background via the deferred catalog/media load; success
+  // also turns the catalog setting on. With nothing deferred to
+  // load, both settings turn on directly. If the deferred load
+  // fails, images stay on and the bar becomes the catalog retry
+  // button.
+  async _showGuestImages() {
+    this.store.setPokemonImagesOptIn(true);
+    setGuestRoDisplayOverride(true);
+    if (this._hasDeferredGuestImages() && !this.guestImagesLoaded) {
+      this.render();
+      await this._loadGuestImagesOnDemand();
+      return;
+    }
+    this.store.setRoCatalogEnabled(true);
+    this.render();
   }
 
   async _loadGuestImagesOnDemand({ auto = false } = {}) {
@@ -678,21 +771,17 @@ export class GuestUI {
 
       if (anySuccess) {
         this.guestImagesLoaded = true;
-        if (!auto) {
-          // Explicit load = opt-in: turn the persistent catalog setting on.
-          this.store.setRoCatalogEnabled(true);
-          const toggle = this._el('#toggle-ro-catalog');
-          if (toggle) toggle.checked = true;
-          const settingsBox = this._el('#ro-catalog-settings-box');
-          if (settingsBox) settingsBox.hidden = false;
-        }
+        // Shared setting (proto.21): a successful guest-screen load
+        // turns the catalog (and with it Pokémon images) on for the
+        // whole device, host screens included.
+        this.store.setRoCatalogEnabled(true);
+        setGuestRoDisplayOverride(true);
         if (partialFailed || anyFailed) {
           this.showToast(t('toastCatalogMediaPartialError', this.lang), { duration: 3800 });
         } else if (!auto) {
           this.showToast(t('toastRoCatalogEnabled', this.lang), { duration: 3200 });
         }
       } else {
-        setGuestRoDisplayOverride(false);
         this.showToast(t('catalogLoadFail', this.lang), { duration: 3800 });
       }
     } finally {
@@ -831,7 +920,7 @@ export class GuestUI {
 
     const savedNick = String(state.guestSession.nickname || '').trim();
     const showNickChip = Boolean(!this.isCatalogMode && savedNick && !this.isEditingNick);
-    const showAddNickChip = Boolean(!this.isCatalogMode && !savedNick && !this.isEditingNick && !this.activeInboxRef);
+    const showAddNickChip = Boolean(!this.isCatalogMode && !savedNick && !this.isEditingNick && !this._inboxTargetKey());
     const nickChipBtn = this._el('#btn-guest-nick-chip');
     if (nickChipBtn) {
       nickChipBtn.hidden = !(showNickChip || showAddNickChip);
@@ -844,7 +933,7 @@ export class GuestUI {
       }
     }
 
-    const useFooterNick = Boolean(this.activeInboxRef && !this.isPreview && !showNickChip && !this.isEditingNick);
+    const useFooterNick = Boolean(this._inboxTargetKey() && !this.isPreview && !showNickChip && !this.isEditingNick);
     const nickBar = this._el('#guest-nick-bar');
     if (nickBar) nickBar.hidden = !this.isEditingNick;
 
@@ -1143,11 +1232,11 @@ export class GuestUI {
   }
 
   _getInboxSentState() {
-    if (!this.activeInboxRef || this.isPreview) {
+    if (!this._inboxTargetKey() || this.isPreview) {
       return { isInbox: false, hasSentBefore: false, isAlreadySent: false, sig: '' };
     }
     const sig = this._computeGuestSubmissionSig();
-    const rec = this._loadSentInboxMap()[this.activeInboxRef];
+    const rec = this._loadSentInboxMap()[this._inboxTargetKey()];
     const notExpired = Boolean(rec && rec.sig && (!rec.at || (Date.now() - Number(rec.at)) < 24 * 60 * 60 * 1000));
     const hasSentBefore = notExpired;
     const isAlreadySent = Boolean(hasSentBefore && rec.sig === sig);
@@ -1401,7 +1490,7 @@ export class GuestUI {
       const names = this.pokedex.getNames(d.dex);
       preview.hidden = false;
       preview.innerHTML = `
-        <img class="poke-sprite-sm" src="${getSpriteUrl(d.dex, d.shiny, { form: d.form, gmax: d.gmax })}" alt="" onerror="this.style.display='none'" decoding="async">
+        <img class="poke-sprite-sm" src="${escapeHtml(getSpriteUrl(d.dex, d.shiny, { form: d.form, gmax: d.gmax }))}" alt="" onerror="window.__pokeImgFallback(this, ${Number(d.dex) || 0});" decoding="async">
         <div>
           <div class="mono poke-dex">#${String(d.dex).padStart(4, '0')}</div>
           <div class="poke-name">${escapeHtml(names[lang] || names.en)}</div>
@@ -1430,7 +1519,7 @@ export class GuestUI {
           const iconHtml = picker.multi
             ? ''
             : it.hasArt
-              ? `<img class="picker-chip-thumb" src="${getArtworkUrl(d.dex, d.shiny, { form: it.code })}" alt="" loading="lazy" onerror="window.__pokeImgFallback(this, ${Number(d.dex) || 0});" decoding="async">`
+              ? `<img class="picker-chip-thumb" src="${escapeHtml(getArtworkUrl(d.dex, d.shiny, { form: it.code }))}" alt="" loading="lazy" onerror="window.__pokeImgFallback(this, ${Number(d.dex) || 0});" decoding="async">`
               : `<span class="swatch-dot" style="background:${it.swatch}"></span>`;
           return `
           <button class="picker-chip ${active ? 'is-active' : ''}${it.hasArt ? ' has-thumb' : ''}" data-gsp-code="${escapeHtml(it.code)}" type="button">
@@ -1491,7 +1580,7 @@ export class GuestUI {
         return `
         <button class="search-hit ${active ? 'is-active' : ''} ${untradable ? 'is-disabled' : ''}"
                 data-gpick-dex="${entry.dex}" type="button" aria-disabled="${untradable}">
-          <img class="poke-sprite-xs" src="${getSpriteUrl(entry.dex, false)}" alt="" loading="lazy" onerror="this.style.display='none'" decoding="async">
+          <img class="poke-sprite-xs" src="${escapeHtml(getSpriteUrl(entry.dex, false))}" alt="" loading="lazy" onerror="window.__pokeImgFallback(this, ${Number(entry.dex) || 0});" decoding="async">
           <span class="search-hit-name">${escapeHtml(entry.names[lang] || entry.names.en)}</span>
           ${untradable
             ? `<span class="tag tag-out">🚫 ${escapeHtml(t('badgeUntradable', lang))}</span>`
@@ -1503,11 +1592,15 @@ export class GuestUI {
 
   // -------------------- One-Way KV Submit or Return QR Fallback --------------------
   async _handleGuestSubmitOrQr() {
-    if (!this.activeInboxRef || this.isPreview) {
+    if (!this._inboxTargetKey() || this.isPreview) {
       return this._openReturnQrModal();
     }
     const lang = this.lang;
     const sentState = this._getInboxSentState();
+    // proto.18: ctaNote was never declared in this scope, so every
+    // inbox submit threw ReferenceError before any network call and
+    // failed silently (no toast, no fallback QR).
+    const ctaNote = this._el('#guest-cta-note');
     if (ctaNote) {
       ctaNote.hidden = false;
       ctaNote.textContent = t(sentState.isInbox ? 'guestCtaNoteSend' : 'guestCtaNoteQr', lang);
@@ -1537,9 +1630,11 @@ export class GuestUI {
         customOffers: this.customOffers.filter((c) => c && c.selected !== false)
       });
       this.lastReturnPayload = res.payload;
-      const sub = await submitToHostInbox({ inboxRef: this.activeInboxRef, returnPayload: res.payload });
+      const sub = this.activeShareId
+        ? await submitServerShareInbox(this.activeShareId, res.payload)
+        : await submitToHostInbox({ inboxRef: this.activeInboxRef, returnPayload: res.payload });
       if (sub.ok) {
-        this._saveSentInboxEntry(this.activeInboxRef, sentState.sig);
+        this._saveSentInboxEntry(this._inboxTargetKey(), sentState.sig);
         this._persistCurrentHostSession();
         this._syncGuestFooterCta();
         this.showToast(t(sub.duplicate ? 'toastInboxAlreadySent' : 'toastInboxSent', lang));
@@ -1547,6 +1642,10 @@ export class GuestUI {
       }
       this.showToast(t('toastInboxSendFallback', lang));
       await this._openReturnQrModal();
+    } catch {
+      // Never fail silently: fall back to the return QR.
+      this.showToast(t('toastInboxSendFallback', lang));
+      try { await this._openReturnQrModal(); } catch {}
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1607,7 +1706,11 @@ export class GuestUI {
     });
 
     this._el('#btn-guest-load-images')?.addEventListener('click', () => {
-      this._loadGuestImagesOnDemand();
+      if (shouldUseSilhouette()) {
+        this._showGuestImages();
+      } else {
+        this._loadGuestImagesOnDemand();
+      }
     });
 
     this._el('#btn-guest-first-intro-close')?.addEventListener('click', () => {

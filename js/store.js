@@ -1,4 +1,9 @@
 import { detectSystemLang, SUPPORTED_LANGS } from './i18n.js';
+import {
+  configurePokemonImageDisplay,
+  sanitizeSilhouetteBaseUrl,
+  shouldUseSilhouette
+} from './display-images.js';
 
 const SUPPORTED_LANG_SET = new Set(SUPPORTED_LANGS.map((l) => l.code));
 
@@ -11,9 +16,9 @@ const SUPPORTED_LANG_SET = new Set(SUPPORTED_LANGS.map((l) => l.code));
 export const IS_PROTO = window.location.pathname.toLowerCase().includes('-proto');
 
 // Centralized App & Schema Version Metadata
-export const APP_VERSION = '1.9.2';
+export const APP_VERSION = '1.9.3';
 export const APP_PROTO_TAG = '';
-export const APP_BUILD_DATE = '2026-12-31';
+export const APP_BUILD_DATE = '2027-01-01';
 export const STATE_SCHEMA_VERSION = 1;
 export const APP_DISPLAY_VERSION = IS_PROTO
   ? `v${APP_VERSION}${APP_PROTO_TAG ? `-${APP_PROTO_TAG}` : ''}`
@@ -35,6 +40,24 @@ export const QR_LIMITS = {
   max: 80,
   ecc: 'M'
 };
+
+// Strict image dataUrl validation (proto.26, review C1). External data
+// (share bundles, old KV media, catalog assets, imported backups, R2
+// downloads) must never reach an <img src="..."> attribute unchecked:
+// a prefix-only check let `data:image/png;base64,x" onerror="...` break
+// out of the attribute. Only raster MIME types with a pure base64
+// payload pass; SVG is excluded because it is scriptable.
+export const IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/;
+export function isValidImageDataUrl(v) {
+  return typeof v === 'string' && IMAGE_DATA_URL_RE.test(v);
+}
+// Registered-image ids are generated locally (uid('cimg') / bg_... /
+// _ic<n> inline bundle ids); anything outside this charset came from a
+// crafted payload and is dropped instead of rendered into data-*-id.
+export const IMAGE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export function isValidImageId(v) {
+  return typeof v === 'string' && IMAGE_ID_RE.test(v);
+}
 
 function normalizeTextKey(str) {
   return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -62,7 +85,7 @@ export function setActiveRoBgLabels(labelMap) {
 }
 
 export function setActiveRoAsset(key, dataUrl) {
-  if (typeof key === 'string' && key && typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+  if (typeof key === 'string' && key && isValidImageDataUrl(dataUrl)) {
     activeRoAssets[key] = dataUrl;
   }
 }
@@ -105,7 +128,7 @@ function sanitizeImageLabelsMap(raw) {
   if (!raw || typeof raw !== 'object') return {};
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && typeof v === 'string') {
+    if (isValidImageId(k) && typeof v === 'string') {
       const cleaned = v.trim().slice(0, 28);
       if (cleaned) out[k] = cleaned;
     }
@@ -113,11 +136,26 @@ function sanitizeImageLabelsMap(raw) {
   return out;
 }
 
+// Drop crafted inline images / image ids from list items (backup
+// import, board payload, stored state). Rendering also escapes, but
+// invalid values should not persist or re-sync to other devices.
+export function sanitizeItemImages(items) {
+  if (!Array.isArray(items)) return items;
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    if (it.customImage !== undefined && !isValidImageDataUrl(it.customImage)) delete it.customImage;
+    if (it.bgImage !== undefined && !isValidImageDataUrl(it.bgImage)) delete it.bgImage;
+    if (it.customImageId !== undefined && !isValidImageId(it.customImageId)) delete it.customImageId;
+    if (it.bgImageId !== undefined && !isValidImageId(it.bgImageId)) delete it.bgImageId;
+  }
+  return items;
+}
+
 function sanitizeCustomImagesMap(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object') return out;
   for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && k && typeof v === 'string' && v.startsWith('data:image/')) {
+    if (isValidImageId(k) && isValidImageDataUrl(v)) {
       out[k] = v;
     }
   }
@@ -126,22 +164,33 @@ function sanitizeCustomImagesMap(raw) {
 
 export function resolveCustomImage(item) {
   if (!item) return '';
-  if (typeof item.customImage === 'string' && item.customImage.startsWith('data:image/')) {
+  // Inline customImage is an image received from the other side (guest
+  // bundle / board payload), not one this user added: it follows the
+  // silhouette-by-default display mode on every screen (guest, board,
+  // catalog, lists). Images this user added live in customImages and
+  // are referenced by customImageId (below) and always show.
+  if (!shouldUseSilhouette() && isValidImageDataUrl(item.customImage)) {
     return item.customImage;
   }
-  if (item.customImageId && typeof activeCustomImages[item.customImageId] === 'string') {
+  if (item.customImageId && isValidImageDataUrl(activeCustomImages[item.customImageId])) {
     return activeCustomImages[item.customImageId];
   }
   if (!activeRoCatalogEnabled && !guestRoDisplayOverride) {
     return '';
   }
-  if (!item.roCostumePendingStd && item.roCostumeStdKey && typeof activeRoAssets[item.roCostumeStdKey] === 'string') {
+  // Silhouette-by-default: catalog costume images show only after the
+  // user opts in to Pokémon images. Images the user added themselves
+  // (above) always show.
+  if (shouldUseSilhouette()) {
+    return '';
+  }
+  if (!item.roCostumePendingStd && item.roCostumeStdKey && isValidImageDataUrl(activeRoAssets[item.roCostumeStdKey])) {
     return activeRoAssets[item.roCostumeStdKey];
   }
-  if (item.roCostumeThumbKey && typeof activeRoAssets[item.roCostumeThumbKey] === 'string') {
+  if (item.roCostumeThumbKey && isValidImageDataUrl(activeRoAssets[item.roCostumeThumbKey])) {
     return activeRoAssets[item.roCostumeThumbKey];
   }
-  if (item.roCostumeStdKey && typeof activeRoAssets[item.roCostumeStdKey] === 'string') {
+  if (item.roCostumeStdKey && isValidImageDataUrl(activeRoAssets[item.roCostumeStdKey])) {
     return activeRoAssets[item.roCostumeStdKey];
   }
   return '';
@@ -149,22 +198,28 @@ export function resolveCustomImage(item) {
 
 export function resolveBgImage(item) {
   if (!item) return '';
-  if (typeof item.bgImage === 'string' && item.bgImage.startsWith('data:image/')) {
+  // Same as resolveCustomImage: inline bgImage is received from the
+  // other side and follows the silhouette display mode; own images
+  // are referenced by bgImageId and always show.
+  if (!shouldUseSilhouette() && isValidImageDataUrl(item.bgImage)) {
     return item.bgImage;
   }
-  if (item.bgImageId && typeof activeBgImages[item.bgImageId] === 'string') {
+  if (item.bgImageId && isValidImageDataUrl(activeBgImages[item.bgImageId])) {
     return activeBgImages[item.bgImageId];
   }
   if (!activeRoCatalogEnabled && !guestRoDisplayOverride) {
     return '';
   }
-  if (!item.roBgPendingStd && item.roBgStdKey && typeof activeRoAssets[item.roBgStdKey] === 'string') {
+  if (shouldUseSilhouette()) {
+    return '';
+  }
+  if (!item.roBgPendingStd && item.roBgStdKey && isValidImageDataUrl(activeRoAssets[item.roBgStdKey])) {
     return activeRoAssets[item.roBgStdKey];
   }
-  if (item.roBgThumbKey && typeof activeRoAssets[item.roBgThumbKey] === 'string') {
+  if (item.roBgThumbKey && isValidImageDataUrl(activeRoAssets[item.roBgThumbKey])) {
     return activeRoAssets[item.roBgThumbKey];
   }
-  if (item.roBgStdKey && typeof activeRoAssets[item.roBgStdKey] === 'string') {
+  if (item.roBgStdKey && isValidImageDataUrl(activeRoAssets[item.roBgStdKey])) {
     return activeRoAssets[item.roBgStdKey];
   }
   return '';
@@ -333,6 +388,37 @@ function sanitizeSharedKvPrefs(prefs) {
   return prefs;
 }
 
+// proto.16: personal-KV issuance and sharing mode were abolished by user
+// decision. Stored Worker URL/key/name values are left untouched (no data
+// loss, guest-side reading of printed b=/ib= QRs needs none of them), but
+// every enable flag is forced off on load/import so no code path can
+// issue to the personal Worker again.
+function disableLegacyPersonalKvPrefs(prefs) {
+  prefs.cloudSyncEnabled = false;
+  prefs.sharedKvEnabled = false;
+  prefs.showLegacyCloud = false;
+  return prefs;
+}
+
+function sanitizePokemonImagePrefs(prefs) {
+  prefs.pokemonImagesOptIn = Boolean(prefs.pokemonImagesOptIn);
+  // Invariant (proto.18): the costume/background catalog cannot be on
+  // while Pokémon images are off — catalog images would be suppressed
+  // by silhouette mode and the catalog would look broken. Existing
+  // saved combinations migrate to images-on (the user already opted
+  // in to seeing catalog images).
+  if (prefs.roCatalogEnabled) prefs.pokemonImagesOptIn = true;
+  prefs.silhouetteBaseUrl = sanitizeSilhouetteBaseUrl(prefs.silhouetteBaseUrl);
+  return prefs;
+}
+
+function syncPokemonImageDisplay(prefs) {
+  configurePokemonImageDisplay({
+    optIn: Boolean(prefs?.pokemonImagesOptIn),
+    baseUrl: prefs?.silhouetteBaseUrl || ''
+  });
+}
+
 function createEmptyState() {
   const sysLang = detectSystemLang();
   return {
@@ -351,6 +437,8 @@ function createEmptyState() {
       catalogViewMode: 'tile',
       themeMode: 'system',
       showTestButtons: IS_PROTO,
+      showLegacyCloud: false,
+      serverReadEffort: 'medium', // test-mode AI reading effort switch
       cloudSyncEnabled: false,
       useCloudBoardQr: false,
       approachQrTtlSeconds: DEFAULT_APPROACH_QR_TTL_SEC,
@@ -361,7 +449,12 @@ function createEmptyState() {
       sharedKvEnabled: false,
       sharedKvName: '',
       sharedKvId: '',
-      sharedKvLegacyOwner: false
+      sharedKvLegacyOwner: false,
+      // Silhouette-by-default Pokémon image display (opt-in to show
+      // sprites + costume/background). silhouetteBaseUrl empty means
+      // the built-in silhouette Worker.
+      pokemonImagesOptIn: false,
+      silhouetteBaseUrl: ''
     },
     profile: {
       nickname: '',
@@ -511,6 +604,7 @@ export class Store {
     activeCustomImages = this.state.customImages || {};
     activeBgImages = this.state.bgImages || {};
     activeBgImageLabels = this.state.bgImageLabels || {};
+    syncPokemonImageDisplay(this.state.prefs);
   }
 
   _buildLiteStateSnapshot(st) {
@@ -571,12 +665,11 @@ export class Store {
         if (!SUPPORTED_LANG_SET.has(mergedPrefs.partnerLang)) {
           mergedPrefs.partnerLang = sysLang === 'en' ? 'ja' : 'en';
         }
-        if (parsed.prefs?.cloudSyncEnabled === undefined && mergedPrefs.mediaWorkerUrl && mergedPrefs.mediaApiKey) {
-          mergedPrefs.cloudSyncEnabled = true;
-        }
         mergedPrefs.approachQrTtlSeconds = sanitizeApproachQrTtl(mergedPrefs.approachQrTtlSeconds);
         sanitizeSharedKvPrefs(mergedPrefs);
+        disableLegacyPersonalKvPrefs(mergedPrefs);
         sanitizeSortDirPrefs(mergedPrefs);
+        sanitizePokemonImagePrefs(mergedPrefs);
         return mergedPrefs;
       })(),
       profile: { ...base.profile, ...(parsed.profile || {}) },
@@ -595,7 +688,7 @@ export class Store {
       customImages: sanitizeCustomImagesMap(parsed.customImages),
       bgImages: sanitizeCustomImagesMap(parsed.bgImages),
       bgImageKinds: parsed.bgImageKinds && typeof parsed.bgImageKinds === 'object'
-        ? Object.fromEntries(Object.entries(parsed.bgImageKinds).filter(([, v]) => v === 'location' || v === 'special'))
+        ? Object.fromEntries(Object.entries(parsed.bgImageKinds).filter(([k, v]) => isValidImageId(k) && (v === 'location' || v === 'special')))
         : {},
       bgImageLabels: sanitizeImageLabelsMap(parsed.bgImageLabels),
       customImageLabels: sanitizeImageLabelsMap(parsed.customImageLabels),
@@ -688,25 +781,33 @@ export class Store {
     }
   }
 
+  // Returns true only when the main state actually reached localStorage.
+  // Callers that advance sync markers / claim "saved" must check this:
+  // on quota failure the stored board stays old, and treating the save
+  // as done lets that stale board overwrite newer data after a reload.
   _save() {
     activeRoCatalogEnabled = Boolean(this.state.prefs?.roCatalogEnabled);
+    syncPokemonImageDisplay(this.state.prefs);
     activeCustomImages = this.state.customImages || {};
     activeBgImages = this.state.bgImages || {};
     activeBgImageLabels = this.state.bgImageLabels || {};
     if (this._loadCorruptGuard) {
       console.warn('[PokéTrade] Skipped automatic overwrite while corrupt-state guard is active.');
-      return;
+      return false;
     }
+    let saved = true;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch (err) {
       console.error('Failed to persist state to localStorage:', err);
+      saved = false;
     }
     try {
       window.localStorage.setItem(BACKUP_LITE_KEY, JSON.stringify(this._buildLiteStateSnapshot(this.state)));
     } catch {
       // Ignore quota errors on secondary backup
     }
+    return saved;
   }
 
   getState() {
@@ -750,6 +851,20 @@ export class Store {
     this._save();
   }
 
+  // Legacy personal-Worker (external connection) section visibility.
+  // Default hidden; settings/data are kept regardless of visibility.
+  setShowLegacyCloud(enabled) {
+    this.state.prefs.showLegacyCloud = false; // proto.16: legacy section removed
+    this._save();
+  }
+
+  // Test-mode AI reading effort (medium/high). Only honored while test
+  // mode is on; the server default is medium.
+  setServerReadEffort(effort) {
+    this.state.prefs.serverReadEffort = effort === 'high' ? 'high' : 'medium';
+    this._save();
+  }
+
   setViewMode(scope, mode) {
     const clean = mode === 'tile' ? 'tile' : 'list';
     if (scope === 'catalog') {
@@ -787,7 +902,31 @@ export class Store {
 
   setRoCatalogEnabled(enabled) {
     this.state.prefs.roCatalogEnabled = Boolean(enabled);
+    // Catalog ON forces Pokémon image display ON (see invariant in
+    // sanitizePokemonImagePrefs). Enforced here so every UI path
+    // (Settings, preview, guest load bar, editor picker) is covered.
+    if (enabled) this.state.prefs.pokemonImagesOptIn = true;
     this._save();
+  }
+
+  // Opt-in to showing Pokémon sprites + costume/background images.
+  // Default off: silhouettes. One opt-in covers preview and lists.
+  setPokemonImagesOptIn(enabled) {
+    this.state.prefs.pokemonImagesOptIn = Boolean(enabled);
+    // Reverse direction of the invariant: images OFF also turns the
+    // catalog OFF, so Settings can never show catalog-ON/images-OFF.
+    if (!enabled) this.state.prefs.roCatalogEnabled = false;
+    this._save();
+  }
+
+  // Silhouette source base URL override (empty = built-in Worker).
+  // No settings UI; returns false for a non-https / invalid URL.
+  setSilhouetteBaseUrl(url) {
+    const raw = String(url || '').trim();
+    if (raw && !sanitizeSilhouetteBaseUrl(raw)) return false;
+    this.state.prefs.silhouetteBaseUrl = sanitizeSilhouetteBaseUrl(raw);
+    this._save();
+    return true;
   }
 
   setCatalogWorkerUrl(catalogWorkerUrl) {
@@ -816,21 +955,16 @@ export class Store {
       this.state.prefs.catalogWorkerUrl = String(catalogWorkerUrl || '').trim().replace(/\/+$/, '');
     }
     if (typeof enabled === 'boolean') {
-      this.state.prefs.cloudSyncEnabled = enabled;
+      this.state.prefs.cloudSyncEnabled = false; // proto.16: personal KV abolished
     } else if (!this.state.prefs.mediaWorkerUrl || !this.state.prefs.mediaApiKey) {
       this.state.prefs.cloudSyncEnabled = false;
-    }
-    if (!this.state.prefs.mediaWorkerUrl || !this.state.prefs.mediaApiKey) {
-      this.state.prefs.useCloudBoardQr = false;
     }
     this._save();
   }
 
   setCloudSyncEnabled(enabled) {
-    this.state.prefs.cloudSyncEnabled = Boolean(enabled);
-    if (!this.state.prefs.cloudSyncEnabled) {
-      this.state.prefs.useCloudBoardQr = false;
-    }
+    // proto.16: personal KV abolished; never re-enable.
+    this.state.prefs.cloudSyncEnabled = false;
     this._save();
   }
 
@@ -842,7 +976,7 @@ export class Store {
   setSharedKv({ enabled, name, id, legacyOwner } = {}) {
     if (name !== undefined) this.state.prefs.sharedKvName = String(name || '').trim().slice(0, 24);
     if (id !== undefined) this.state.prefs.sharedKvId = String(id || '').trim().toLowerCase();
-    if (enabled !== undefined) this.state.prefs.sharedKvEnabled = Boolean(enabled);
+    if (enabled !== undefined) this.state.prefs.sharedKvEnabled = false; // proto.16: sharing mode abolished
     if (legacyOwner !== undefined) this.state.prefs.sharedKvLegacyOwner = Boolean(legacyOwner);
     sanitizeSharedKvPrefs(this.state.prefs);
     sanitizeSortDirPrefs(this.state.prefs);
@@ -1013,7 +1147,7 @@ export class Store {
   }
 
   addCustomImage(dataUrl, label = '') {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return '';
+    if (!isValidImageDataUrl(dataUrl)) return '';
     if (!this.state.customImages || typeof this.state.customImages !== 'object') {
       this.state.customImages = {};
     }
@@ -1084,7 +1218,7 @@ export class Store {
   }
 
   addBgImage(dataUrl, kind = '', label = '') {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return '';
+    if (!isValidImageDataUrl(dataUrl)) return '';
     if (!this.state.bgImages || typeof this.state.bgImages !== 'object') {
       this.state.bgImages = {};
     }
@@ -1908,7 +2042,7 @@ export class Store {
       if (val && typeof val === 'object') {
         const out = {};
         for (const [k, v] of Object.entries(val)) {
-          if (typeof v === 'string' && v.startsWith('data:image/')) continue;
+          if (typeof v === 'string' && v.startsWith('data:')) continue;
           out[k] = stripInlineImages(v);
         }
         return out;
@@ -1941,19 +2075,21 @@ export class Store {
     });
   }
 
-  importBackupJson(jsonText, { preserveLocalImages = false, preserveConnection = false, listsOnly = false } = {}) {
+  importBackupJson(jsonText, { preserveLocalImages = false, preserveConnection = false, listsOnly = false, mergeLocalImages = false } = {}) {
     const parsed = JSON.parse(jsonText);
     const payload = parsed?.app === 'PokeTradeBoard' && parsed?.data ? parsed.data : parsed;
     if (!payload || !Array.isArray(payload.wants) || !Array.isArray(payload.offers)) {
       throw new Error('Invalid backup structure');
     }
+    sanitizeItemImages(payload.wants);
+    sanitizeItemImages(payload.offers);
     this._loadCorruptGuard = false;
     if (listsOnly) {
       this.state.wants = Array.isArray(payload.wants) ? payload.wants : [];
       this.state.offers = Array.isArray(payload.offers) ? payload.offers : [];
       if (payload.bgImageKinds && typeof payload.bgImageKinds === 'object') {
         const incKinds = Object.fromEntries(
-          Object.entries(payload.bgImageKinds).filter(([, v]) => v === 'location' || v === 'special')
+          Object.entries(payload.bgImageKinds).filter(([k, v]) => isValidImageId(k) && (v === 'location' || v === 'special'))
         );
         this.state.bgImageKinds = { ...incKinds, ...(this.state.bgImageKinds || {}) };
       }
@@ -1977,19 +2113,28 @@ export class Store {
       ...payload,
       customImages: (() => {
         const inc = sanitizeCustomImagesMap(payload.customImages);
+        // mergeLocalImages (file import while logged in): keep this
+        // device's images so the import cannot trigger R2 deletion
+        // propagation for images the file does not contain.
+        if (mergeLocalImages) return { ...sanitizeCustomImagesMap(this.state?.customImages), ...inc };
         return preserveLocalImages && Object.keys(inc).length === 0
           ? sanitizeCustomImagesMap(this.state?.customImages)
           : inc;
       })(),
       bgImages: (() => {
         const inc = sanitizeCustomImagesMap(payload.bgImages);
+        if (mergeLocalImages) return { ...sanitizeCustomImagesMap(this.state?.bgImages), ...inc };
         return preserveLocalImages && Object.keys(inc).length === 0
           ? sanitizeCustomImagesMap(this.state?.bgImages)
           : inc;
       })(),
-      bgImageKinds: payload.bgImageKinds && typeof payload.bgImageKinds === 'object' ? Object.fromEntries(Object.entries(payload.bgImageKinds).filter(([, v]) => v === 'location' || v === 'special')) : {},
-      bgImageLabels: sanitizeImageLabelsMap(payload.bgImageLabels),
-      customImageLabels: sanitizeImageLabelsMap(payload.customImageLabels),
+      bgImageKinds: payload.bgImageKinds && typeof payload.bgImageKinds === 'object' ? Object.fromEntries(Object.entries(payload.bgImageKinds).filter(([k, v]) => isValidImageId(k) && (v === 'location' || v === 'special'))) : {},
+      bgImageLabels: mergeLocalImages
+        ? { ...sanitizeImageLabelsMap(this.state?.bgImageLabels), ...sanitizeImageLabelsMap(payload.bgImageLabels) }
+        : sanitizeImageLabelsMap(payload.bgImageLabels),
+      customImageLabels: mergeLocalImages
+        ? { ...sanitizeImageLabelsMap(this.state?.customImageLabels), ...sanitizeImageLabelsMap(payload.customImageLabels) }
+        : sanitizeImageLabelsMap(payload.customImageLabels),
       prefs: (() => {
         const sysLang = detectSystemLang();
         const merged = {
@@ -2025,9 +2170,6 @@ export class Store {
         if (!SUPPORTED_LANG_SET.has(merged.partnerLang)) {
           merged.partnerLang = sysLang === 'en' ? 'ja' : 'en';
         }
-        if (payload.prefs?.cloudSyncEnabled === undefined && merged.mediaWorkerUrl && merged.mediaApiKey) {
-          merged.cloudSyncEnabled = true;
-        }
         merged.approachQrTtlSeconds = sanitizeApproachQrTtl(merged.approachQrTtlSeconds);
         // Sharing identity belongs to this device, not to the backup:
         // always keep the current device's settings on restore.
@@ -2036,7 +2178,9 @@ export class Store {
         merged.sharedKvId = String(this.state?.prefs?.sharedKvId || '');
         merged.sharedKvLegacyOwner = Boolean(this.state?.prefs?.sharedKvLegacyOwner);
         sanitizeSharedKvPrefs(merged);
+        disableLegacyPersonalKvPrefs(merged);
         sanitizeSortDirPrefs(merged);
+        sanitizePokemonImagePrefs(merged);
         return merged;
       })(),
       profile: { ...base.profile, ...(payload.profile || {}) },

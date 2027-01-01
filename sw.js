@@ -6,20 +6,23 @@
 
 const IS_PROTO = self.location.pathname.toLowerCase().includes('-proto');
 const CACHE_PREFIX = IS_PROTO ? 'poketrade-proto' : 'poketrade-prod';
-const SW_VERSION = 'v1.9.2';
+const SW_VERSION = 'v1.9.3';
 const APP_CACHE = `${CACHE_PREFIX}-app-${SW_VERSION}`;
 const DATA_CACHE = `${CACHE_PREFIX}-data-${SW_VERSION}`;
 const SPRITE_CACHE = 'poketrade-sprites-v1';
 const RO_ASSET_CACHE = 'poketrade-ro-assets-v1';
+const SILHOUETTE_CACHE = 'poketrade-silhouettes-v1';
 
 const CORE_ASSETS = [
   './',
   './manifest.webmanifest',
-  './css/design.css?v=1.9.2',
+  './css/design.css?v=1.9.3',
   './js/i18n.js',
   './js/pokedex.js',
   './js/qr.js',
   './js/media-sync.js',
+  './js/server-sync.js',
+  './js/display-images.js',
   './js/catalog-sync.js',
   './js/store.js',
   './js/ui-board.js',
@@ -108,7 +111,7 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys.map((key) => {
-          if (key === APP_CACHE || key === DATA_CACHE || key === SPRITE_CACHE || key === RO_ASSET_CACHE) return null;
+          if (key === APP_CACHE || key === DATA_CACHE || key === SPRITE_CACHE || key === RO_ASSET_CACHE || key === SILHOUETTE_CACHE) return null;
           if (key.startsWith(`${CACHE_PREFIX}-app-`) || key.startsWith(`${CACHE_PREFIX}-data-`)) {
             return caches.delete(key);
           }
@@ -197,6 +200,28 @@ self.addEventListener('fetch', (event) => {
           return cached && !isCorsReq
             ? cached
             : new Response('', { status: 504, statusText: 'Offline' });
+        }
+      })
+    );
+    return;
+  }
+
+  // 1.4. Silhouette images: Cache-First so the default display is
+  // reliable offline and never depends on a fresh network fetch.
+  if (url.origin === 'https://silhouette.poketradeboard.workers.dev' && url.pathname.startsWith('/silhouette/')) {
+    event.respondWith(
+      caches.open(SILHOUETTE_CACHE).then(async (cache) => {
+        const cached = await cache.match(request.url);
+        if (cached) return cached;
+        try {
+          const res = await fetch(request.url, { mode: 'cors', credentials: 'omit' });
+          if (res && res.ok) {
+            cache.put(request.url, res.clone());
+            return res;
+          }
+          return res;
+        } catch {
+          return new Response('', { status: 504, statusText: 'Offline' });
         }
       })
     );

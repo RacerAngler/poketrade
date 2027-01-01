@@ -15,7 +15,8 @@ import {
   sortPokemonItems
 } from './pokedex.js';
 import { makeItemDedupKey, extractImageKeyword, resolveCustomImage, resolveBgImage } from './store.js';
-import { normalizeWorkerBaseUrl } from './media-sync.js';
+import { shouldUseSilhouette } from './display-images.js';
+import { isServerLoggedIn } from './server-sync.js';
 import {
   resolveCatalogBaseUrl,
   resolveCatalogManifestBaseUrl,
@@ -649,6 +650,8 @@ export class HostUI {
       aiPromptCopied: false,
       aiReturnedFromExt: false,
       csvParsed: [],
+      uncertainNotes: [],
+      uncertainCount: 0,
       images: [],
       roSelections: {},
       roThumbMap: {},
@@ -710,6 +713,15 @@ export class HostUI {
 
     this._renderFilterBar('want', lang);
     this._renderFilterBar('offer', lang);
+    // Silhouette switch on the list screens themselves (proto.25):
+    // visible while images are off, one press turns both settings on.
+    const showHostImagesBar = shouldUseSilhouette()
+      || this.store.getState().prefs?.roCatalogEnabled !== true;
+    document.querySelectorAll('.host-images-bar').forEach((bar) => {
+      bar.hidden = !showHostImagesBar;
+      const btn = bar.querySelector('.host-show-images-btn');
+      if (btn) btn.textContent = t('btnPreviewShowImages', lang);
+    });
 
     this._renderCardGrid('#list-host-want', state.wants, 'want', lang);
     this._renderCardGrid('#list-host-offer', state.offers, 'offer', lang);
@@ -721,7 +733,7 @@ export class HostUI {
     if (!el) return;
 
     const prefs = this.store.getState().prefs || {};
-    const hasKv = Boolean(prefs.cloudSyncEnabled && normalizeWorkerBaseUrl(prefs.mediaWorkerUrl) && String(prefs.mediaApiKey || '').trim());
+    const hasKv = isServerLoggedIn(); // proto.16: cloud QR = server share
 
     if (hasKv) {
       el.className = 'qr-meter qr-meter-compact is-cloud';
@@ -891,8 +903,8 @@ export class HostUI {
             <p class="empty-start-desc">${escapeHtml(t(type === 'want' ? 'emptyStartDescWant' : 'emptyStartDescOffer', lang))}</p>
             <div class="empty-start-actions">
               <button class="btn btn-primary empty-start-btn empty-start-btn-primary" type="button" data-empty-bulk="${type}">${escapeHtml(t('btnEmptyListImage', lang))}</button>
-              <button class="btn btn-primary empty-start-btn" type="button" data-empty-add="${type}">${escapeHtml(t('btnEmptyAdd', lang))}</button>
               <button class="btn btn-secondary empty-start-btn empty-start-btn-rapid" type="button" data-empty-rapid="${type}">${escapeHtml(t('btnEmptyRapid', lang))}</button>
+              <button class="btn btn-secondary empty-start-btn empty-start-btn-add" type="button" data-empty-add="${type}">${escapeHtml(t('btnEmptyAdd', lang))}</button>
             </div>
           </div>`;
       } else {
@@ -1126,7 +1138,7 @@ export class HostUI {
   }
 
   _observeLazyRoThumbs(containerEl, { slotKey = '', cover = false, root = null } = {}) {
-    if (!containerEl) return;
+    if (!containerEl || shouldUseSilhouette()) return;
     const key = slotKey || containerEl.id || 'default';
     this._disconnectLazyRoThumbs(key);
 
@@ -1279,7 +1291,7 @@ export class HostUI {
   }
 
   _resolveRoPreviewSrc(roObj, kind) {
-    if (!roObj) return '';
+    if (!roObj || shouldUseSilhouette()) return '';
     const resolved = kind === 'bg' ? resolveBgImage(roObj) : resolveCustomImage(roObj);
     if (resolved) return resolved;
     const tKey = kind === 'bg' ? roObj.roBgThumbKey : roObj.roCostumeThumbKey;
@@ -1642,7 +1654,7 @@ export class HostUI {
           .map(({ id, dataUrl, label }) => {
             const isSel = !ed.pendingCustomImage && ed.customImageId === id;
             const cap = label ? `<span class="img-lib-caption">${escapeHtml(label)}</span>` : '';
-            return `<button class="custom-img-lib-btn${isSel ? ' is-selected' : ''}${label ? ' has-caption' : ''}" type="button" data-cimg-id="${id}" title="${escapeHtml(label || '')}"><img src="${dataUrl}" alt="" decoding="async">${cap}</button>`;
+            return `<button class="custom-img-lib-btn${isSel ? ' is-selected' : ''}${label ? ' has-caption' : ''}" type="button" data-cimg-id="${escapeHtml(id)}" title="${escapeHtml(label || '')}"><img src="${escapeHtml(dataUrl)}" alt="" decoding="async">${cap}</button>`;
           })
           .join('');
         libGrid.querySelectorAll('[data-cimg-id]').forEach((btn) => {
@@ -1719,7 +1731,7 @@ export class HostUI {
               ? '<span class="bg-kind-badge" aria-hidden="true">🎆</span>'
               : '';
             const cap = label ? `<span class="img-lib-caption">${escapeHtml(label)}</span>` : '';
-            return `<button class="custom-img-lib-btn${isSel ? ' is-selected' : ''}${label ? ' has-caption' : ''}" type="button" data-bgimg-id="${id}" data-bgimg-kind="${kind || ''}" title="${escapeHtml(label || '')}"><img src="${dataUrl}" alt="" style="object-fit:cover;" decoding="async">${kindBadge}${cap}</button>`;
+            return `<button class="custom-img-lib-btn${isSel ? ' is-selected' : ''}${label ? ' has-caption' : ''}" type="button" data-bgimg-id="${escapeHtml(id)}" data-bgimg-kind="${escapeHtml(kind || '')}" title="${escapeHtml(label || '')}"><img src="${escapeHtml(dataUrl)}" alt="" style="object-fit:cover;" decoding="async">${kindBadge}${cap}</button>`;
           })
           .join('');
         bgLibGrid.querySelectorAll('[data-bgimg-id]').forEach((btn) => {
@@ -1759,7 +1771,7 @@ export class HostUI {
       const names = this.pokedex.getNames(ed.selectedDex);
       selBox.hidden = false;
       selBox.innerHTML = `
-        <img class="poke-sprite-sm" src="${getArtworkUrl(ed.selectedDex, ed.shiny, { form: ed.form, gmax: ed.gmax, gender: ed.gender })}" alt=""
+        <img class="poke-sprite-sm" src="${escapeHtml(getArtworkUrl(ed.selectedDex, ed.shiny, { form: ed.form, gmax: ed.gmax, gender: ed.gender }))}" alt=""
              onerror="window.__pokeImgFallback(this, ${ed.selectedDex});" decoding="async">
         <span class="sprite-fallback mono" hidden>#${ed.selectedDex}</span>
         <div>
@@ -1800,7 +1812,7 @@ export class HostUI {
           const iconHtml = picker.multi
             ? ''
             : it.hasArt
-              ? `<img class="picker-chip-thumb" src="${getArtworkUrl(ed.selectedDex, ed.shiny, { form: it.code })}" alt="" loading="lazy" onerror="window.__pokeImgFallback(this, ${Number(ed.selectedDex) || 0});" decoding="async">`
+              ? `<img class="picker-chip-thumb" src="${escapeHtml(getArtworkUrl(ed.selectedDex, ed.shiny, { form: it.code }))}" alt="" loading="lazy" onerror="window.__pokeImgFallback(this, ${Number(ed.selectedDex) || 0});" decoding="async">`
               : `<span class="swatch-dot" style="background:${it.swatch}"></span>`;
           return `
             <button class="picker-chip ${active ? 'is-active' : ''}${it.hasArt ? ' has-thumb' : ''}" data-special-code="${escapeHtml(it.code)}" type="button">
@@ -1918,8 +1930,8 @@ export class HostUI {
         return `
           <button class="search-hit ${active ? 'is-active' : ''} ${untradable ? 'is-disabled' : ''}"
                   data-pick-dex="${entry.dex}" type="button" aria-disabled="${untradable}">
-            <img class="poke-sprite-xs" src="${getSpriteUrl(entry.dex, false)}" alt="" loading="lazy"
-                 onerror="this.style.display='none'" decoding="async">
+            <img class="poke-sprite-xs" src="${escapeHtml(getSpriteUrl(entry.dex, false))}" alt="" loading="lazy"
+                 onerror="window.__pokeImgFallback(this, ${Number(entry.dex) || 0});" decoding="async">
             <span class="search-hit-name">${escapeHtml(entry.names[lang] || entry.names.en)}</span>
             ${untradable
               ? `<span class="tag tag-out">🚫 ${escapeHtml(t('badgeUntradable', lang))}</span>`
@@ -2040,8 +2052,8 @@ export class HostUI {
     for (const entry of orderedCostumeEntries) {
       const it = entry.item;
       const k = entry.keys;
-      const src = (k.thumbKey && (this.roThumbCache[k.thumbKey] || resolveCustomImage({ roCostumeThumbKey: k.thumbKey }))) || '';
-      const lazyAttr = (!src && k.thumbKey)
+      const src = shouldUseSilhouette() ? '' : ((k.thumbKey && (this.roThumbCache[k.thumbKey] || resolveCustomImage({ roCostumeThumbKey: k.thumbKey }))) || '');
+      const lazyAttr = (!src && k.thumbKey && !shouldUseSilhouette())
         ? ` data-lazy-thumb-key="${escapeHtml(k.thumbKey)}" data-lazy-thumb-ver="${Number(k.v) || 1}"`
         : '';
       const isSel = hasRoSelected && (ed.roCostume?.roCostumeId === it.id || (ed.roCostume?.label && ed.roCostume.label === entry.label));
@@ -2052,7 +2064,7 @@ export class HostUI {
         : '';
       htmlParts.push(
         `<button class="ro-costume-tile${isSel ? ' is-selected' : ''}${entry.usedNormalFallback ? ' is-fallback-tile' : ''}" type="button" data-ro-cimg-id="${escapeHtml(it.id)}"${lazyAttr} title="${escapeHtml(entry.label || '')}">` +
-          `<span class="ro-tile-thumb-wrap">${src ? `<img src="${src}" alt="" decoding="async">` : '<span class="ro-thumb-placeholder">🎀</span>'}</span>` +
+          `<span class="ro-tile-thumb-wrap">${src ? `<img src="${escapeHtml(src)}" alt="" decoding="async">` : shouldUseSilhouette() && ed.selectedDex ? `<img src="${escapeHtml(getArtworkUrl(ed.selectedDex, false))}" alt="" decoding="async" onerror="window.__pokeImgFallback(this, ${Number(ed.selectedDex) || 0});">` : '<span class="ro-thumb-placeholder">🎀</span>'}</span>` +
           `${badgeHtml}` +
           `<span class="ro-tile-caption">${escapeHtml(entry.label || '')}</span>` +
         `</button>`
@@ -2221,8 +2233,8 @@ export class HostUI {
     const prevBgScrollTop = this._isSyncRerender ? roBgGrid.scrollTop : 0;
     roBgGrid.innerHTML = res.items.map((it) => {
       const k = resolveItemAssetKeys(it, false);
-      const src = (k.thumbKey && (this.roThumbCache[k.thumbKey] || resolveBgImage({ roBgThumbKey: k.thumbKey }))) || '';
-      const lazyAttr = (!src && k.thumbKey)
+      const src = shouldUseSilhouette() ? '' : ((k.thumbKey && (this.roThumbCache[k.thumbKey] || resolveBgImage({ roBgThumbKey: k.thumbKey }))) || '');
+      const lazyAttr = (!src && k.thumbKey && !shouldUseSilhouette())
         ? ` data-lazy-thumb-key="${escapeHtml(k.thumbKey)}" data-lazy-thumb-ver="${Number(k.v) || 1}"`
         : '';
       const isSel = !ed.pendingBgImage && !ed.bgImageId && ed.roBg?.roBgId === it.id;
@@ -2230,7 +2242,7 @@ export class HostUI {
         ? '<span class="ro-bg-kind-badge" aria-hidden="true">🎆</span>'
         : '<span class="ro-bg-kind-badge" aria-hidden="true">🗺️</span>';
       return `<button class="ro-bg-tile${isSel ? ' is-selected' : ''}" type="button" data-ro-bgimg-id="${escapeHtml(it.id)}"${lazyAttr} title="${escapeHtml(it.label || '')}">` +
-        `<span class="ro-bg-thumb-wrap">${src ? `<img src="${src}" alt="" decoding="async">` : '<span class="ro-thumb-placeholder">☁️</span>'}${kindBadge}</span>` +
+        `<span class="ro-bg-thumb-wrap">${src ? `<img src="${escapeHtml(src)}" alt="" decoding="async">` : '<span class="ro-thumb-placeholder">☁️</span>'}${kindBadge}</span>` +
         `<span class="ro-bg-caption">${escapeHtml(it.label || '')}</span>` +
         `</button>`;
     }).join('');
@@ -2753,6 +2765,8 @@ export class HostUI {
     this.bulk.cropTarget = defaultType;
     this.bulk.rapidTarget = defaultType;
     this.bulk.csvParsed = [];
+    this.bulk.uncertainNotes = [];
+    this.bulk.uncertainCount = 0;
     this.bulk.images = [];
     this.bulk.roSelections = {};
     this.bulk.roThumbMap = {};
@@ -2771,13 +2785,20 @@ export class HostUI {
     this._el('#input-rapid-search').value = '';
     this._el('#bulk-csv-preview').innerHTML = '';
     this._el('#btn-import-csv').hidden = true;
+    this._syncImportBar();
     const guideEl = this._el('#bulk-mini-guide');
     if (guideEl) {
       // The list-image card now carries the steps; the mini guide (old
       // tab-first flow) stays behind the ? toggle to avoid duplication.
       guideEl.hidden = true;
     }
-    this._renderBulkModal();
+    // Show the modal even if a render step fails, so the button never
+    // looks dead with the error only in the console.
+    try {
+      this._renderBulkModal();
+    } catch (err) {
+      console.error('[PokéTrade] bulk modal render error:', err);
+    }
     this._el('#modal-bulk').hidden = false;
     this.syncModalLock();
   }
@@ -2810,50 +2831,126 @@ export class HostUI {
     return prefs.roCatalogEnabled === true ? resolveCatalogBaseUrl(prefs) : '';
   }
 
-  async _loadCatalogForCsv() {
-    if (this.bulk.csvCatalogLoading || this._isRefreshingCatalog) return;
+  // Single preview action: one explicit press opts in to BOTH Pokémon
+  // image display and the costume/background catalog, then candidate
+  // images are fetched and shown. Settings keeps two toggles but
+  // they are linked (catalog ON forces images ON; images OFF turns
+  // the catalog OFF), and an existing catalog setting is never reset
+  // by merely opening the preview (this runs only on the press).
+  // List-screen counterpart of the preview/guest button: one press
+  // opts in to both Pokémon image display and the costume/background
+  // catalog (linked settings), then the catalog manifest is synced.
+  async _showHostImages() {
     const lang = this.lang;
+    const catalogWasOff = this.store.getState().prefs?.roCatalogEnabled !== true;
+    this.store.setPokemonImagesOptIn(true);
+    this.store.setRoCatalogEnabled(true);
+    const imgToggle = document.querySelector('#toggle-pokemon-images');
+    if (imgToggle) imgToggle.checked = true;
+    const roToggle = document.querySelector('#toggle-ro-catalog');
+    if (roToggle) roToggle.checked = true;
+    const roBox = document.querySelector('#ro-catalog-settings-box');
+    if (roBox) roBox.hidden = false;
+    this.renderLists();
+    this.onCatalogUpdated?.();
+    if (!catalogWasOff) { this.onStateChanged?.(); return; }
     const prefs = this.store.getState().prefs || {};
     const baseUrl = resolveCatalogManifestBaseUrl(prefs);
     if (!baseUrl || navigator.onLine === false) {
       this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+      this.onStateChanged?.();
       return;
     }
+    const res = await syncCatalogManifest(baseUrl, { force: true, manual: true }).catch(() => null);
+    if (!res?.ok || !res.manifest) {
+      this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+    }
+    this.renderLists();
+    this.onCatalogUpdated?.();
+    this.onStateChanged?.();
+  }
+
+  async _showPreviewImages() {
+    if (this.bulk.csvCatalogLoading) return;
+    const lang = this.lang;
+    const catalogWasOff = this.store.getState().prefs?.roCatalogEnabled !== true;
+    this.store.setPokemonImagesOptIn(true);
+    this.store.setRoCatalogEnabled(true);
+    const imgToggle = document.querySelector('#toggle-pokemon-images');
+    if (imgToggle) imgToggle.checked = true;
+    const roToggle = document.querySelector('#toggle-ro-catalog');
+    if (roToggle) roToggle.checked = true;
+    const roBox = document.querySelector('#ro-catalog-settings-box');
+    if (roBox) roBox.hidden = false;
+    this.renderLists();
+    this.onCatalogUpdated?.();
+    // Keep the single button visible (disabled, loading label) until
+    // candidate thumbnails are in, even though both settings are
+    // already on.
     this.bulk.csvCatalogLoading = true;
-    this._renderCsvCatalogLoadBar();
+    this._renderPreviewImagesBar();
     try {
-      const res = await syncCatalogManifest(baseUrl, { force: true, manual: true });
-      if (!res?.ok || !res.manifest) {
+      if (!catalogWasOff) {
+        // Catalog already on: thumbs skipped while silhouette mode was
+        // on are fetched now so the candidates actually appear.
+        await this._fetchPreviewCandidateThumbs();
+        this._renderCsvPreviewHtml();
+        this.onStateChanged?.();
+        return;
+      }
+      const prefs = this.store.getState().prefs || {};
+      const baseUrl = resolveCatalogManifestBaseUrl(prefs);
+      if (!baseUrl || navigator.onLine === false) {
+        // Both settings stay on (explicit press); sprites show and any
+        // already-matched candidate thumbs are still attempted.
+        await this._fetchPreviewCandidateThumbs();
+        this._renderCsvPreviewHtml();
+        this.onStateChanged?.();
         this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
         return;
       }
-      // Explicit load = opt-in: turn the persistent catalog setting on.
-      this.store.setRoCatalogEnabled(true);
+      const res = await syncCatalogManifest(baseUrl, { force: true, manual: true });
+      if (!res?.ok || !res.manifest) {
+        await this._fetchPreviewCandidateThumbs();
+        this._renderCsvPreviewHtml();
+        this.onStateChanged?.();
+        this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
+        return;
+      }
       this.onCatalogUpdated?.();
       if ((this._el('#input-bulk-csv')?.value || '').trim()) {
+        // Re-parse so rows re-match against the fresh manifest, then
+        // fetch candidate thumbs deterministically (the parse stage-1
+        // fetch is fire-and-forget and may not have landed yet).
         await this._parseAndPreviewCsv();
+        await this._fetchPreviewCandidateThumbs();
+        this._renderCsvPreviewHtml();
       } else {
+        await this._fetchPreviewCandidateThumbs();
         this._renderCsvPreviewHtml();
       }
       this.onStateChanged?.();
       this.showToast(t('toastRoCatalogEnabled', lang), { duration: 3200 });
     } catch {
+      await this._fetchPreviewCandidateThumbs().catch(() => {});
+      this._renderCsvPreviewHtml();
+      this.onStateChanged?.();
       this.showToast(t('catalogLoadFail', lang), { duration: 4200 });
     } finally {
       this.bulk.csvCatalogLoading = false;
-      this._renderCsvCatalogLoadBar();
+      this._renderPreviewImagesBar();
     }
   }
 
-  _renderCsvCatalogLoadBar() {
-    // The load bar is rendered inside the CSV preview, directly above the list.
+  _renderPreviewImagesBar() {
+    // The bar is rendered inside the CSV preview, directly above the list.
     // Re-rendering the preview reflects loading / loaded / failed states.
     if ((this.bulk.csvParsed || []).length) this._renderCsvPreviewHtml();
   }
 
   _renderBulkModal() {
     const lang = this.lang;
-    this._renderCsvCatalogLoadBar();
+    this._renderPreviewImagesBar();
     this._el('#bulk-modal-title').textContent = t('bulkModalTitle', lang);
     const gTitle = this._el('#bulk-mini-guide-title');
     if (gTitle) gTitle.textContent = t('bulkMiniGuideTitle', lang);
@@ -2865,22 +2962,16 @@ export class HostUI {
     if (gs3) gs3.textContent = t('bulkMiniStep3', lang);
     const liTitle = this._el('#bulk-list-image-title');
     if (liTitle) liTitle.textContent = t('listImageTitle', lang);
-    const li1 = this._el('#bulk-list-image-step-1');
-    const li2 = this._el('#bulk-list-image-step-2');
-    const li3 = this._el('#bulk-list-image-step-3');
-    if (li1) li1.textContent = t('listImageStep1', lang);
-    if (li2) li2.textContent = t('listImageStep2', lang);
-    if (li3) li3.textContent = t('listImageStep3', lang);
-    const lis1 = this._el('#bulk-list-image-short-1');
-    const lis2 = this._el('#bulk-list-image-short-2');
-    const lis3 = this._el('#bulk-list-image-short-3');
-    if (lis1) lis1.textContent = t('listImageShort1', lang);
-    if (lis2) lis2.textContent = t('listImageShort2', lang);
-    if (lis3) lis3.textContent = t('listImageShort3', lang);
+    for (let i = 0; i <= 3; i++) {
+      const li = this._el(`#bulk-list-image-step-${i}`);
+      if (li) li.textContent = t(`listImageStep${i}`, lang);
+    }
     const liNoAi = this._el('#bulk-list-image-noai');
     if (liNoAi) liNoAi.textContent = t('listImageNoAiNote', lang);
-    const liNoAiJump = this._el('#btn-list-image-noai-jump');
-    if (liNoAiJump) liNoAiJump.textContent = t('listImageNoAiLink', lang);
+    const otherTitle = this._el('#lbl-bulk-other-methods');
+    if (otherTitle) otherTitle.textContent = t('otherMethodsTitle', lang);
+    const noImageTitle = this._el('#lbl-bulk-no-image');
+    if (noImageTitle) noImageTitle.textContent = t('noImageTitle', lang);
     const liRapid = this._el('#btn-list-image-rapid');
     if (liRapid) liRapid.textContent = t('btnNoAiRapid', lang);
     const liCrop = this._el('#btn-list-image-crop');
@@ -2889,6 +2980,12 @@ export class HostUI {
     if (liAddOne) liAddOne.textContent = t('btnNoAiAddOne', lang);
     const liCopy = this._el('#btn-list-image-copy-prompt');
     if (liCopy) liCopy.textContent = t('btnListImageCopyPrompt', lang);
+    const extTitle = this._el('#lbl-bulk-ext-ai');
+    if (extTitle) extTitle.textContent = t('extAiTitle', lang);
+    for (let i = 1; i <= 3; i++) {
+      const el = this._el(`#bulk-ext-ai-step-${i}`);
+      if (el) el.textContent = t(`extAiStep${i}`, lang);
+    }
     const liCard = this._el('#bulk-list-image-card');
     if (liCard) liCard.hidden = this.bulk.activeTab !== 'csv';
     this._el('#tab-bulk-crop').textContent = t('bulkTabCrop', lang);
@@ -2931,8 +3028,9 @@ export class HostUI {
     const bulkHelpBtn = this._el('#btn-help-bulk');
     if (bulkHelpBtn) bulkHelpBtn.textContent = `? ${t('btnHelpMore', lang)}`;
 
-    this._el('#lbl-bulk-override').textContent = t('bulkOverrideLabel', lang);
     const ov = this.bulk.overrideTarget || 'auto';
+    const ovChoiceKey = ov === 'want' ? 'bulkOverrideWant' : ov === 'offer' ? 'bulkOverrideOffer' : 'bulkOverrideAuto';
+    this._el('#lbl-bulk-override').textContent = `${t('bulkOverrideLabel', lang)}：${t(ovChoiceKey, lang)}`;
     const btnOvAuto = this._el('#btn-bulk-override-auto');
     const btnOvWant = this._el('#btn-bulk-override-want');
     const btnOvOffer = this._el('#btn-bulk-override-offer');
@@ -2941,11 +3039,11 @@ export class HostUI {
       btnOvAuto.classList.toggle('is-active', ov === 'auto');
     }
     if (btnOvWant) {
-      btnOvWant.textContent = `★ ${t('tabWant', lang)}`;
+      btnOvWant.textContent = t('bulkOverrideWant', lang);
       btnOvWant.classList.toggle('is-active', ov === 'want');
     }
     if (btnOvOffer) {
-      btnOvOffer.textContent = `⇄ ${t('tabOffer', lang)}`;
+      btnOvOffer.textContent = t('bulkOverrideOffer', lang);
       btnOvOffer.classList.toggle('is-active', ov === 'offer');
     }
     const ovHint = this._el('#bulk-override-hint');
@@ -3177,7 +3275,7 @@ export class HostUI {
         const pName = entry ? (entry.names[lang] || entry.names.en) : `#${it.dex}`;
         return `
           <div class="crop-item-row" data-crop-row="${idx}">
-            <img class="crop-item-thumb" src="${it.dataUrl}" alt="" decoding="async">
+            <img class="crop-item-thumb" src="${escapeHtml(it.dataUrl)}" alt="" decoding="async">
             <div class="crop-item-body">
               <div class="crop-item-top">
                 <strong class="crop-item-name">${escapeHtml(pName)}</strong>
@@ -3658,6 +3756,39 @@ export class HostUI {
     }
   }
 
+  // Fetch costume/background candidate thumbnails for the current CSV
+  // preview rows (matched + ambiguous candidates) into bulk.roThumbMap.
+  // No-op when the catalog is not loaded (no base URL) or images are
+  // still in silhouette mode.
+  async _fetchPreviewCandidateThumbs() {
+    if (shouldUseSilhouette()) return;
+    const roBaseUrl = this._csvCatalogBaseUrl();
+    if (!roBaseUrl) return;
+    const queue = new Map();
+    const queueItem = (catItem, shiny) => {
+      if (!catItem) return;
+      const keys = resolveItemAssetKeys(catItem, shiny);
+      if (keys.thumbKey && !this.bulk.roThumbMap[keys.thumbKey] && !queue.has(keys.thumbKey)) {
+        queue.set(keys.thumbKey, keys.v);
+      }
+    };
+    for (const row of this.bulk.csvParsed || []) {
+      if (!row.ok) continue;
+      const shiny = Boolean(row.data?.shiny);
+      queueItem(row.roCostumeItem, shiny);
+      (row.roCostumeCandidates || []).forEach((c) => queueItem(c, shiny));
+      queueItem(row.roBgItem, false);
+      (row.roBgCandidates || []).forEach((c) => queueItem(c, false));
+    }
+    if (!queue.size) return;
+    try {
+      const resMap = await fetchCatalogAssetsBatch(roBaseUrl, Array.from(queue.entries()));
+      for (const [k, r] of resMap.entries()) {
+        if (r && r.ok && r.dataUrl) this.bulk.roThumbMap[k] = r.dataUrl;
+      }
+    } catch {}
+  }
+
   _buildBulkRoBrowseResultsHtml(row, kind, queryText = '') {
     const lang = this.lang;
     const d = row.data;
@@ -3741,13 +3872,13 @@ export class HostUI {
 
     const cards = visible.map((cand) => {
       const ck = resolveItemAssetKeys(cand, kind === 'costume' ? d.shiny : false);
-      const ts = ck.thumbKey ? this.bulk.roThumbMap[ck.thumbKey] || '' : '';
+      const ts = !shouldUseSilhouette() && ck.thumbKey ? this.bulk.roThumbMap[ck.thumbKey] || '' : '';
       const shTag = kind === 'costume' && d.shiny ? (ck.isShinyAsset ? '✨ ' : `(${t('roNormalFallbackTag', lang)}) `) : '';
       const rawAl = Array.isArray(cand.aliases) ? cand.aliases : [];
       const jaHints = rawAl.filter((s) => /[^\x00-\x7F]/.test(s) && !/^(メス|オス|♀|♂|ハート尻尾)$/.test(s)).slice(0, 2);
       const sub = jaHints.join(' / ');
       const isBg = kind === 'bg';
-      return `<button class="ro-cand-card${isBg ? ' is-bg-card' : ''}" type="button" data-ro-pick="${row.rowKey}:${kind}:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img${isBg ? ' is-bg' : ''}" src="${ts}" alt="" decoding="async">` : `<span class="ro-cand-img is-empty">${isBg ? '🖼️' : '🎭'}</span>`}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(shTag + cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
+      return `<button class="ro-cand-card${isBg ? ' is-bg-card' : ''}" type="button" data-ro-pick="${row.rowKey}:${kind}:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img${isBg ? ' is-bg' : ''}" src="${escapeHtml(ts)}" alt="" decoding="async">` : `<span class="ro-cand-img is-empty">${isBg ? '🖼️' : '🎭'}</span>`}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(shTag + cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
     }).join('');
     return `<div class="ro-cand-grid">${cards}</div>`;
   }
@@ -3825,6 +3956,19 @@ export class HostUI {
     }
   }
 
+  _syncImportBar() {
+    const btn = this._el('#btn-import-csv');
+    const topBtn = this._el('#btn-import-csv-top');
+    if (topBtn && btn) {
+      topBtn.hidden = btn.hidden;
+      topBtn.textContent = btn.textContent;
+      topBtn.disabled = btn.disabled;
+    }
+    for (const row of [this._el('#bulk-import-row'), this._el('#bulk-import-row-top')]) {
+      if (row && btn) row.hidden = btn.hidden;
+    }
+  }
+
   _renderCsvPreviewHtml() {
     const lang = this.lang;
     const parsed = this.bulk.csvParsed || [];
@@ -3838,6 +3982,7 @@ export class HostUI {
       }
       const imp = this._el('#btn-import-csv');
       if (imp) imp.hidden = true;
+      this._syncImportBar();
       return;
     }
     const override = this.bulk.overrideTarget || 'auto';
@@ -3888,16 +4033,46 @@ export class HostUI {
       `
       : '';
 
-    const showCsvCatalogBar =
+    const catalogNotLoaded =
       this.store.getState().prefs?.roCatalogEnabled !== true;
-    const csvCatalogBarHtml = showCsvCatalogBar
+
+    // Rows that need a check: server-reading uncertainty notes matched
+    // by Pokémon name / dex number, unreadable rows, and rows with
+    // unchosen costume/background candidates.
+    const uncertainNotes = this.bulk.uncertainNotes || [];
+    const noteText = uncertainNotes.join('\n').toLowerCase();
+    const rowNeedsCheck = (row) => {
+      if (row.excludedMythical) return false;
+      if (!row.ok) return true;
+      if (row.roCostumeStatus === 'ambiguous' || row.roBgStatus === 'ambiguous') return true;
+      if (!noteText) return false;
+      if (noteText.includes(`#${row.data.dex}`)) return true;
+      return Object.values(row.data.name || {})
+        .filter((n) => n && String(n).length >= 2)
+        .some((n) => noteText.includes(String(n).toLowerCase()));
+    };
+    const needsCheckCount = parsed.filter(rowNeedsCheck).length;
+    const uncertainBarHtml = needsCheckCount > 0
+      ? `<button class="btn btn-secondary btn-sm bulk-uncertain-jump" type="button" data-uncertain-jump="1">${escapeHtml(t('bulkUncertainJump', lang, { n: needsCheckCount }))}</button>`
+      : '';
+    const uncertainNotesHtml = uncertainNotes.length
+      ? `<details class="bulk-uncertain-notes"><summary>${escapeHtml(t('bulkUncertainNotesTitle', lang))}</summary><ul>${uncertainNotes.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul></details>`
+      : '';
+
+    // One button, no guidance text: the silhouettes in the rows below
+    // plus this single action. Pressing it turns on both Pokémon
+    // image display and the costume/background catalog (the two
+    // Settings toggles are linked the same way). Shown while either
+    // is off, and while loading after the press.
+    // Shown regardless of costume/background candidates: rows are
+    // silhouettes while images are off, so the way to turn images on
+    // must be on this screen too (proto.25).
+    const showImagesBar =
+      (shouldUseSilhouette() || catalogNotLoaded || this.bulk.csvCatalogLoading);
+    const imagesGuideBarHtml = showImagesBar
       ? `
-        <div id="csv-catalog-load-bar" class="guest-ro-load-bar">
-          <div class="guest-ro-load-info">
-            <span class="guest-ro-load-label">${escapeHtml(t('catalogLoadLabel', lang))}</span>
-            <span class="guest-ro-load-note">${escapeHtml(t('catalogLoadNote', lang))}</span>
-          </div>
-          <button id="btn-csv-load-catalog" class="btn btn-secondary btn-xs guest-ro-load-btn" type="button" ${this.bulk.csvCatalogLoading ? 'disabled' : ''}>${escapeHtml(t(this.bulk.csvCatalogLoading ? 'catalogLoadLoading' : 'catalogLoadBtn', lang))}</button>
+        <div class="guest-ro-load-bar preview-images-bar">
+          <button class="btn btn-secondary btn-xs guest-ro-load-btn preview-images-btn" type="button" data-preview-show-images="1" ${this.bulk.csvCatalogLoading ? 'disabled' : ''}>${escapeHtml(t(this.bulk.csvCatalogLoading ? 'catalogLoadLoading' : 'btnPreviewShowImages', lang))}</button>
         </div>
       `
       : '';
@@ -3912,11 +4087,11 @@ export class HostUI {
         ${escapeHtml(t('bulkPreviewSummaryV2', lang, { ok: okList.length, dup: meta.dupCount || 0, myth: meta.mythCount || 0, err: meta.errCount || 0 }))}${meta.matchedImgCount > 0 ? ` · 🖼️ ${meta.matchedImgCount}/${okList.length}${meta.mergedImgCount > 0 ? ` (→${meta.matchedImgCount - meta.mergedImgCount})` : ''}` : ''}${meta.matchedBgCount > 0 ? ` · 🏞️ ${meta.matchedBgCount}` : ''}${meta.roMatchedCount > 0 ? ` · ☁️ ${meta.roMatchedCount}` : ''}${meta.roAmbiguousCount > 0 ? ` · ⚠️ ${meta.roAmbiguousCount}` : ''}
       </div>
       ${(this.bulk._noTypeCount || 0) > 0 ? `<p class="field-help" role="alert" style="margin:0 0 8px;">⚠️ ${escapeHtml(t('bulkNoTypeRowsNote', lang))}</p>` : ''}
-      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('csvCandidateBenefit', lang))}</p>
-      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('csvCandidateOptional', lang))}</p>
-      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('aiAccuracyNote', lang))}</p>
+      ${uncertainBarHtml}
+      ${uncertainNotesHtml}
+      <p class="field-help" style="margin:0 0 8px;">${escapeHtml(t('previewCheckNote', lang))}</p>
       ${unmatchedBtnHtml}
-      ${csvCatalogBarHtml}
+      ${imagesGuideBarHtml}
       <div class="csv-preview-list">
         ${parsed
           .map((row) => {
@@ -3924,7 +4099,7 @@ export class HostUI {
               return `<div class="csv-row is-excluded">🚫 ${escapeHtml(t('csvTagMythicalExcluded', lang))} — <strong>${escapeHtml(row.name)}</strong> <span class="mono">#${row.dex}</span></div>`;
             }
             if (!row.ok) {
-              return `<div class="csv-row is-error">✕ ${escapeHtml(row.reason)} — <code>${escapeHtml(row.raw)}</code></div>`;
+              return `<div class="csv-row is-error is-needs-check"><span class="bulk-uncertain-badge">${escapeHtml(t('bulkUncertainBadge', lang))}</span> ✕ ${escapeHtml(row.reason)} — <code>${escapeHtml(row.raw)}</code></div>`;
             }
             const d = row.data;
             const tags = [
@@ -3936,8 +4111,14 @@ export class HostUI {
 
             const roCThumbKey = row.roCostumeItem ? resolveItemAssetKeys(row.roCostumeItem, d.shiny).thumbKey : '';
             const roBThumbKey = row.roBgItem ? resolveItemAssetKeys(row.roBgItem, false).thumbKey : '';
-            const costumeSrc = d._bulkImageDataUrl || (roCThumbKey ? this.bulk.roThumbMap[roCThumbKey] || '' : '');
-            const bgSrc = d._bulkBgImageDataUrl || (roBThumbKey ? this.bulk.roThumbMap[roBThumbKey] || '' : '');
+            const costumeSrc = d._bulkImageDataUrl || (!shouldUseSilhouette() && roCThumbKey ? this.bulk.roThumbMap[roCThumbKey] || '' : '');
+            const bgSrc = d._bulkBgImageDataUrl || (!shouldUseSilhouette() && roBThumbKey ? this.bulk.roThumbMap[roBThumbKey] || '' : '');
+            // Base thumbnail for every row: getArtworkUrl returns the
+            // silhouette while images are off and the artwork once the
+            // user opts in. Previously rows only had costume/background
+            // thumbs, so neither silhouette nor artwork ever appeared.
+            const baseSrc = getArtworkUrl(d.dex, d.shiny, { form: d.form, gmax: d.gmax, gender: d.gender });
+            const mainSrc = costumeSrc || baseSrc;
 
             const roBadges = [];
             if (row.roCostumeItem) {
@@ -3981,10 +4162,11 @@ export class HostUI {
             if ((row.roCostumeStatus === 'ambiguous' && row.roCostumeCandidates?.length) || browseCostumeOpen) {
               const cards = (row.roCostumeCandidates || []).map((cand) => {
                 const ck = resolveItemAssetKeys(cand, d.shiny);
-                const ts = ck.thumbKey ? this.bulk.roThumbMap[ck.thumbKey] || '' : '';
+                const ts = !shouldUseSilhouette() && ck.thumbKey ? this.bulk.roThumbMap[ck.thumbKey] || '' : '';
                 const shTag = d.shiny ? (ck.isShinyAsset ? '✨ ' : `(${t('roNormalFallbackTag', lang)}) `) : '';
                 const sub = formatCandSub(cand);
-                return `<button class="ro-cand-card" type="button" data-ro-pick="${row.rowKey}:costume:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img" src="${ts}" alt="" decoding="async">` : '<span class="ro-cand-img is-empty">🎭</span>'}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(shTag + cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
+                const candSrc = ts || (shouldUseSilhouette() ? getArtworkUrl(d.dex, false) : '');
+                return `<button class="ro-cand-card" type="button" data-ro-pick="${row.rowKey}:costume:${escapeHtml(cand.id)}">${candSrc ? `<img class="ro-cand-img" src="${escapeHtml(candSrc)}" alt="" decoding="async"${ts ? '' : ` onerror="window.__pokeImgFallback(this, ${Number(d.dex) || 0});"`}>` : '<span class="ro-cand-img is-empty">🎭</span>'}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(shTag + cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
               }).join('');
               ambBlocks.push(`
                 <div class="ro-amb-row">
@@ -4011,9 +4193,9 @@ export class HostUI {
             if ((row.roBgStatus === 'ambiguous' && row.roBgCandidates?.length) || browseBgOpen) {
               const cards = (row.roBgCandidates || []).map((cand) => {
                 const tk = resolveItemAssetKeys(cand, false).thumbKey;
-                const ts = tk ? this.bulk.roThumbMap[tk] || '' : '';
+                const ts = !shouldUseSilhouette() && tk ? this.bulk.roThumbMap[tk] || '' : '';
                 const sub = formatCandSub(cand);
-                return `<button class="ro-cand-card is-bg-card" type="button" data-ro-pick="${row.rowKey}:bg:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img is-bg" src="${ts}" alt="" decoding="async">` : '<span class="ro-cand-img is-empty">🖼️</span>'}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
+                return `<button class="ro-cand-card is-bg-card" type="button" data-ro-pick="${row.rowKey}:bg:${escapeHtml(cand.id)}">${ts ? `<img class="ro-cand-img is-bg" src="${escapeHtml(ts)}" alt="" decoding="async">` : '<span class="ro-cand-img is-empty">🖼️</span>'}<span class="ro-cand-meta"><span class="ro-cand-title">${escapeHtml(cand.label)}</span>${sub ? `<span class="ro-cand-sub">${escapeHtml(sub)}</span>` : ''}</span></button>`;
               }).join('');
               ambBlocks.push(`
                 <div class="ro-amb-row">
@@ -4036,12 +4218,14 @@ export class HostUI {
               `);
             }
 
+            const needsCheck = rowNeedsCheck(row);
             return `
-              <div class="csv-row is-ok${ambBlocks.length ? ' has-ro-amb' : ''}">
+              <div class="csv-row is-ok${ambBlocks.length ? ' has-ro-amb' : ''}${needsCheck ? ' is-needs-check' : ''}">
                 <div class="csv-row-main">
-                  ${bgSrc ? `<img class="csv-row-thumb is-bg-thumb" src="${bgSrc}" alt="" decoding="async">` : ''}
-                  ${costumeSrc ? `<img class="csv-row-thumb" src="${costumeSrc}" alt="" decoding="async">` : ''}
-                  <span class="mono-pill">${row.type === 'want' ? 'LF' : 'FT'}</span>
+                  ${needsCheck ? `<span class="bulk-uncertain-badge">${escapeHtml(t('bulkUncertainBadge', lang))}</span>` : ''}
+                  ${bgSrc ? `<img class="csv-row-thumb is-bg-thumb" src="${escapeHtml(bgSrc)}" alt="" decoding="async">` : ''}
+                  ${mainSrc ? `<img class="csv-row-thumb" src="${escapeHtml(mainSrc)}" alt="" decoding="async"${mainSrc === baseSrc ? ` onerror="window.__pokeImgFallback(this, ${Number(d.dex) || 0});"` : ''}><span class="sprite-fallback mono" hidden>#${d.dex}</span>` : ''}
+                  <span class="mono-pill">${escapeHtml(t(row.type === 'want' ? 'tabWant' : 'tabOffer', lang))}</span>
                   ${row.willMerge ? `<span class="mono-pill mono-pill-merge">${escapeHtml(t('csvTagMerged', lang))}</span>` : ''}
                   <strong>${escapeHtml(d.name[lang] || d.name.en)}</strong>
                   <span class="mono">#${d.dex}</span>
@@ -4058,6 +4242,18 @@ export class HostUI {
           .join('')}
       </div>
     `;
+
+    previewEl.querySelector('[data-uncertain-jump]')?.addEventListener('click', () => {
+      const rows = [...previewEl.querySelectorAll('.csv-row.is-needs-check')];
+      if (!rows.length) return;
+      this.bulk._uncertainCursor = ((this.bulk._uncertainCursor ?? -1) + 1) % rows.length;
+      const target = rows[this.bulk._uncertainCursor];
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('is-check-flash');
+      void target.offsetWidth;
+      target.classList.add('is-check-flash');
+      setTimeout(() => target.classList.remove('is-check-flash'), 2600);
+    });
 
     previewEl.querySelectorAll('[data-bulk-resolve]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4110,8 +4306,8 @@ export class HostUI {
 
     this._renderBulkRoBrowsePortal();
 
-    previewEl.querySelector('#btn-csv-load-catalog')?.addEventListener('click', () => {
-      this._loadCatalogForCsv();
+    previewEl.querySelector('[data-preview-show-images]')?.addEventListener('click', () => {
+      this._showPreviewImages();
     });
 
     previewEl.querySelectorAll('[data-ro-refresh-unmatched]').forEach((btn) => {
@@ -4141,6 +4337,16 @@ export class HostUI {
       const importBtn = this._el('#btn-import-csv');
     importBtn.hidden = okList.length === 0;
     importBtn.textContent = t('btnImportRows', lang, { count: okList.length });
+    this._syncImportBar();
+    if (this.bulk._scrollToPreviewPending && parsed.length) {
+      this.bulk._scrollToPreviewPending = false;
+      // Scroll only now that the preview is rendered; scrolling earlier
+      // is undone by the scroll-position restore above / async parsing.
+      const target = this._el('#bulk-import-row-top') || previewEl;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }));
+    }
     const nb = this._el('#bulk-ai-next-banner');
     if (nb) nb.hidden = !(this.bulk.aiPromptCopied && okList.length === 0);
   }
@@ -4187,7 +4393,7 @@ export class HostUI {
                data-rapid-dex="${entry.dex}" role="button" tabindex="${untradable ? -1 : 0}" aria-disabled="${untradable}">
             ${!untradable && queuedCount > 0 ? `<button class="rapid-dec-btn" type="button" data-rapid-dec="${entry.dex}" aria-label="-1">−</button>` : ''}
             ${untradable ? `<span class="rapid-badge">🚫</span>` : queuedCount ? `<span class="rapid-badge mono">+${queuedCount}</span>` : ''}
-            <img class="poke-sprite-sm" src="${getArtworkUrl(entry.dex, shinyOn)}" alt="" loading="lazy"
+            <img class="poke-sprite-sm" src="${escapeHtml(getArtworkUrl(entry.dex, shinyOn))}" alt="" loading="lazy"
                  onerror="window.__pokeImgFallback(this, ${entry.dex});" decoding="async">
             <span class="sprite-fallback mono" hidden>#${entry.dex}</span>
             <span class="rapid-tile-name">${escapeHtml(entry.names[lang] || entry.names.en)}</span>
@@ -4231,9 +4437,12 @@ export class HostUI {
   _bindEvents() {
     this._bindPickerScrollGuards();
     this._el('#btn-enable-ro-catalog-inline')?.addEventListener('click', () => {
+      // Catalog ON also forces Pokémon image display ON (store).
       this.store.setRoCatalogEnabled(true);
       const tgl = this._el('#toggle-ro-catalog');
       if (tgl) tgl.checked = true;
+      const imgTgl = this._el('#toggle-pokemon-images');
+      if (imgTgl) imgTgl.checked = true;
       const box = this._el('#ro-catalog-settings-box');
       if (box) box.hidden = false;
       this.showToast(t('toastRoCatalogEnabled', this.lang));
@@ -4247,6 +4456,9 @@ export class HostUI {
       this.renderLists();
     });
 
+    document.querySelectorAll('.host-show-images-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this._showHostImages());
+    });
     this._el('#btn-add-want').addEventListener('click', () => this.openAddModal('want'));
     this._el('#btn-add-offer').addEventListener('click', () => this.openAddModal('offer'));
     this._el('#btn-bulk-want').addEventListener('click', () => this.openBulkModal('want'));
@@ -4679,17 +4891,6 @@ export class HostUI {
     this._el('#btn-next-step-approach')?.addEventListener('click', () => {
       this._el('#btn-approach')?.click();
     });
-    this._el('#btn-list-image-noai-jump')?.addEventListener('click', () => {
-      const box = this._el('#bulk-list-image-noai-box');
-      if (!box) return;
-      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      box.classList.remove('is-flash');
-      // Restart the flash animation on repeated taps.
-      void box.offsetWidth;
-      box.classList.add('is-flash');
-      clearTimeout(this._noAiFlashTimer);
-      this._noAiFlashTimer = setTimeout(() => box.classList.remove('is-flash'), 2600);
-    });
     this._el('#btn-list-image-rapid')?.addEventListener('click', () => this._openBulkTab('rapid'));
     this._el('#btn-list-image-crop')?.addEventListener('click', () => this._openBulkTab('crop'));
     this._el('#btn-list-image-add-one')?.addEventListener('click', () => {
@@ -4995,8 +5196,21 @@ export class HostUI {
       }
     });
 
+    window.addEventListener('poketrade:server-read-result', (e) => {
+      // Fired after the server reading fills the textarea; manual
+      // edits clear these again in the input handler below.
+      this.bulk.uncertainCount = Number(e.detail?.uncertainCount) || 0;
+      this.bulk.uncertainNotes = Array.isArray(e.detail?.uncertainNotes) ? e.detail.uncertainNotes : [];
+      this.bulk._uncertainCursor = -1;
+      this.bulk._scrollToPreviewPending = true;
+      if ((this.bulk.csvParsed || []).length) this._renderCsvPreviewHtml();
+    });
+
     this._el('#input-bulk-csv')?.addEventListener('input', () => {
       this._bulkCsvDirty = true;
+      this.bulk.uncertainNotes = [];
+      this.bulk.uncertainCount = 0;
+      this.bulk._scrollToPreviewPending = false;
       this.bulk.mismatchDismissed = false;
       const val = this._el('#input-bulk-csv').value;
       if (val.trim()) {
@@ -5090,6 +5304,9 @@ export class HostUI {
       }, 260);
     });
 
+    this._el('#btn-import-csv-top')?.addEventListener('click', () => {
+      this._el('#btn-import-csv')?.click();
+    });
     this._el('#btn-import-csv').addEventListener('click', async () => {
         const importBtnEl = this._el('#btn-import-csv');
         if (this._importingCsv) return;
